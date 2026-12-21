@@ -72,8 +72,13 @@ import AVFoundation
             overlay.setShowPrevious(showPrevious)
         }
     }
+    private var micState: MicConnection.State = .connecting
+    private var sending = false
     private var listeningStatus: String {
-        mic ? "한국어 듣는 중" : (bubbles ? "시스템 소리 듣는 중 · 말풍선" : "시스템 소리 듣는 중 · 하단 자막")
+        if mic && sending && micState == .listening {
+            return target == "ja" ? "일본어 합성 및 송신 중" : "영어 합성 및 송신 중"
+        }
+        return mic ? micState.rawValue : (bubbles ? "시스템 소리 듣는 중 · 말풍선" : "시스템 소리 듣는 중 · 하단 자막")
     }
     private func makeFaces() -> FaceFeed? {
         speakers = nil
@@ -124,6 +129,8 @@ import AVFoundation
         worker = nil
         capture?.stop()
         capture = nil
+        micState = .connecting
+        sending = false
         speakers = nil
         canChangeMode = true
         voice?.stop()
@@ -243,7 +250,14 @@ import AVFoundation
                 capture = input
                 voice = speaker
                 defer { input.stop(); speaker.stop() }
-                status = mic ? "마이크 연결 중…" : "시스템 오디오 연결 중…"
+                if mic {
+                    input.micStatus = { [weak self] state in
+                        guard let self, generation == token else { return }
+                        micState = state
+                        status = listeningStatus
+                    }
+                }
+                status = mic ? listeningStatus : "시스템 오디오 연결 중…"
                 try await input.start(feed, mic:mic, faces:makeFaces())
                 try Task.checkCancellation()
                 speakers?.displayID = input.displayID
@@ -307,9 +321,11 @@ import AVFoundation
                             // Slightly different recognitions may translate to the
                             // same sentence. Never enqueue a second copy.
                             guard spoken.accept(output,ending:result.end,minimum:target == "ja" ? 9 : 16) else { continue }
-                            status = target == "ja" ? "일본어 합성 및 송신 중" : "영어 합성 및 송신 중"
+                            sending = true
+                            status = listeningStatus
                             try await speaker.send(output,language:target)
                             try Task.checkCancellation()
+                            sending = false
                             status = listeningStatus
                         } else {
                             let revision = sequence.revision(for:result.range, final:result.final)

@@ -4,7 +4,7 @@
 
 마이크를 선택할 수 있는 통화 앱에서는 **내가 한국어로 말하면 상대방이 영어 또는 일본어로 듣습니다.** 두 기능은 따로 켜고 끌 수 있습니다.
 
-**[Mac용 Relay 0.5.10 다운로드](https://github.com/yangtopia/Relay/releases/download/v0.5.10/Relay-0.5.10-arm64.zip)**　·　[최신 버전](https://github.com/yangtopia/Relay/releases/latest)　·　[Google Meet 설정](#google-meet-설정)　·　[문제 해결](docs/support.md)
+**[Mac용 Relay 0.5.11 다운로드](https://github.com/yangtopia/Relay/releases/download/v0.5.11/Relay-0.5.11-arm64.zip)**　·　[최신 버전](https://github.com/yangtopia/Relay/releases/latest)　·　[Google Meet 설정](#google-meet-설정)　·　[문제 해결](docs/support.md)
 
 **Apple Silicon · macOS 26 이상 · 무료 · 한국어 UI**
 

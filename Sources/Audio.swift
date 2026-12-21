@@ -138,8 +138,217 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
     }
 }
 
+// A configuration change can stop the input unit after start() has succeeded.
+// Keep the recognizer and translator alive while the hardware settles.
+@MainActor protocol MicDriver: AnyObject {
+    var running: Bool { get }
+    func start(buffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
+               changed: @escaping @Sendable () -> Void) throws
+    func stop()
+}
+
+@MainActor private final class EngineMicDriver: MicDriver {
+    private let engine = AVAudioEngine()
+    private var observer: NSObjectProtocol?
+    private var tapped = false
+    var running: Bool { engine.isRunning }
+
+    func start(buffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
+               changed: @escaping @Sendable () -> Void) throws {
+        observer = NotificationCenter.default.addObserver(forName:.AVAudioEngineConfigurationChange,
+                                                          object:engine,queue:nil) { _ in changed() }
+        let node = engine.inputNode
+        let hardware = node.inputFormat(forBus:0)
+        guard hardware.sampleRate > 0, hardware.channelCount > 0 else { throw Problem("마이크를 연결하세요.") }
+        // Follow the negotiated hardware format. A Bluetooth headset can
+        // change both its sample rate and channel count while opening.
+        node.installTap(onBus:0,bufferSize:2048,format:nil) { @Sendable pcm, _ in
+            guard pcm.frameLength > 0,
+                  let copy = AVAudioPCMBuffer(pcmFormat:pcm.format,frameCapacity:pcm.frameLength) else { return }
+            copy.frameLength = pcm.frameLength
+            let dst = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+            for (i,src) in UnsafeMutableAudioBufferListPointer(pcm.mutableAudioBufferList).enumerated() {
+                memcpy(dst[i].mData!,src.mData!,Int(src.mDataByteSize))
+            }
+            buffer(copy)
+        }
+        tapped = true
+        try engine.start()
+    }
+
+    func stop() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        engine.stop()
+        if tapped { engine.inputNode.removeTap(onBus:0) }
+        tapped = false
+    }
+}
+
+// One tap per connection. Queue the owned PCM copies in capture order,
+// independently of UI work. Invalidate old callbacks before replacing a tap.
+private final class MicTap: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = true
+    private var last: ContinuousClock.Instant?
+    var lastBuffer: ContinuousClock.Instant? { lock.withLock { last } }
+    func invalidate() { lock.withLock { active = false } }
+
+    func deliver(_ pcm:AVAudioPCMBuffer, feed:Feed, ready:@escaping @Sendable () -> Void) {
+        guard pcm.frameLength > 0 else { return }
+        // The driver transfers an independent copy to this serial queue.
+        struct Sample: @unchecked Sendable { let pcm: AVAudioPCMBuffer }
+        feed.queue.async { [self, sample = Sample(pcm:pcm)] in
+            let initial: Bool? = lock.withLock {
+                guard active else { return nil }
+                let first = last == nil
+                last = .now
+                return first
+            }
+            guard let initial else { return }
+            feed.push(sample.pcm)
+            if initial { ready() }
+        }
+    }
+}
+
+@MainActor final class MicConnection {
+    enum State: String {
+        case connecting = "마이크 연결 중…"
+        case reconnecting = "마이크 재연결 중…"
+        case listening = "한국어 듣는 중"
+    }
+    private let feed: Feed
+    private let report: (State) -> Void
+    private let makeDriver: @MainActor () -> MicDriver
+    private let input: () -> AudioObjectID
+    private let validate: (AudioObjectID) throws -> Void
+    private var driver: MicDriver?
+    private var device: AudioObjectID = 0
+    private var generation = 0
+    private var monitor: Task<Void,Never>?
+    private var opened = ContinuousClock.now
+    private var first: ContinuousClock.Instant?
+    private var tap: MicTap?
+    private var retries = 0
+    private static let delays = [250,500,1000,1800]
+
+    init(feed:Feed, report:@escaping (State) -> Void,
+         makeDriver:@escaping @MainActor () -> MicDriver = { EngineMicDriver() },
+         input:@escaping () -> AudioObjectID = { Devices.inputID },
+         validate:@escaping (AudioObjectID) throws -> Void = { id in
+             guard AVCaptureDevice.authorizationStatus(for:.audio) == .authorized else {
+                 throw Problem("시스템 설정의 개인정보 보호 및 보안에서 마이크를 허용하세요.")
+             }
+             guard !Devices.string(id,kAudioObjectPropertyName).contains("BlackHole") else {
+                 throw Problem("시스템 입력을 실제 마이크로 변경하세요.")
+             }
+         }) {
+        self.feed = feed
+        self.report = report
+        self.makeDriver = makeDriver
+        self.input = input
+        self.validate = validate
+    }
+
+    func start() {
+        report(.connecting)
+        connect()
+    }
+
+    private func connect() {
+        let id = input()
+        if id != device { driver = nil }
+        device = id
+        guard device != 0 else { retry(); return }
+        do { try validate(device) } catch { stop(); feed.failed(error); return }
+        let driver = self.driver ?? makeDriver()
+        self.driver = driver
+        let ticket = generation
+        let tap = MicTap()
+        self.tap = tap
+        let ready: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in self?.receivedFirstBuffer(ticket:ticket) }
+        }
+        do {
+            try driver.start(buffer:{ [feed] pcm in
+                tap.deliver(pcm,feed:feed,ready:ready)
+            },changed:{ [weak self] in
+                // Never tear down the engine on its own notification queue.
+                Task { @MainActor in self?.check(ticket:ticket) }
+            })
+        } catch { retry(); return }
+        opened = .now
+        monitor = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for:.milliseconds(200)) } catch { return }
+                guard let self, ticket == self.generation else { return }
+                self.check(ticket:ticket)
+            }
+        }
+    }
+
+    private func receivedFirstBuffer(ticket:Int) {
+        guard ticket == generation else { return }
+        guard driver?.running == true, input() == device else { retry(); return }
+        first = .now
+        report(.listening)
+    }
+
+    private func check(ticket:Int) {
+        guard ticket == generation else { return }
+        let now = ContinuousClock.now
+        let last = tap?.lastBuffer
+        // Watch for missing buffers, never for silence. Benign notifications
+        // during a working stream must not interrupt speech.
+        guard driver?.running == true, input() == device,
+              (last ?? opened).duration(to:now) < (last == nil ? .seconds(2) : .seconds(1)) else {
+            retry()
+            return
+        }
+        if let first, first.duration(to:now) >= .seconds(3) { retries = 0 }
+    }
+
+    private func disconnect() {
+        generation += 1
+        monitor?.cancel()
+        monitor = nil
+        tap?.invalidate()
+        tap = nil
+        driver?.stop()
+        first = nil
+    }
+
+    private func retry() {
+        disconnect()
+        guard retries < Self.delays.count else {
+            driver = nil
+            feed.failed(Problem("마이크 입력이 끊겼어요. 입력 장치를 확인한 뒤 송신을 다시 켜 주세요."))
+            return
+        }
+        // Reuse the engine once while the headset is still in call mode.
+        // A device switch or a persistent failure needs a fresh audio graph.
+        if retries > 0 { driver = nil }
+        feed.queue.async { [feed] in feed.converter = nil }
+        report(.reconnecting)
+        let ticket = generation, delay = Self.delays[retries]
+        retries += 1
+        monitor = Task { [weak self] in
+            do { try await Task.sleep(for:.milliseconds(delay)) } catch { return }
+            guard let self, ticket == self.generation else { return }
+            self.connect()
+        }
+    }
+
+    func stop() {
+        disconnect()
+        driver = nil
+    }
+}
+
 @MainActor final class Capture {
-    var engine: AVAudioEngine?
+    private var micConnection: MicConnection?
+    var micStatus: ((MicConnection.State) -> Void)?
     var stream: SCStream?
     var feed: Feed?
     private var display: SCDisplay?
@@ -189,22 +398,9 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         if mic {
             guard await AVCaptureDevice.requestAccess(for: .audio) else { throw Problem("시스템 설정의 개인정보 보호 및 보안에서 마이크를 허용하세요.") }
             try Task.checkCancellation()
-            guard !Devices.inputIsLoop else { throw Problem("시스템 입력을 실제 마이크로 변경하세요.") }
-            let engine = AVAudioEngine()
-            self.engine = engine
-            let node = engine.inputNode
-            let f = node.outputFormat(forBus: 0)
-            guard f.sampleRate > 0, f.channelCount > 0 else { throw Problem("마이크를 연결하세요.") }
-            node.installTap(onBus: 0, bufferSize: 2048, format: f) { buffer, _ in
-                guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return }
-                copy.frameLength = buffer.frameLength
-                let dst = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
-                for (i, src) in UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList).enumerated() {
-                    memcpy(dst[i].mData!, src.mData!, Int(src.mDataByteSize))
-                }
-                feed.queue.async { feed.push(copy) }
-            }
-            try engine.start()
+            let connection = MicConnection(feed:feed,report:micStatus ?? { _ in })
+            micConnection = connection
+            connection.start()
         } else {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             try Task.checkCancellation()
@@ -226,14 +422,15 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         faces?.callback = nil
         faces = nil
         feed?.setFaces(nil)
+        micConnection?.stop()
+        micConnection = nil
+        micStatus = nil
         feed?.microphone?.cancel()
         feed?.finishCaptions()
         feed?.pipe.continuation.finish()
-        if let engine { engine.stop(); engine.inputNode.removeTap(onBus: 0) }
         if let stream { Task { try? await stream.stopCapture() } }
         stream = nil
         display = nil
-        engine = nil
         feed = nil
     }
 }
@@ -255,9 +452,8 @@ enum Devices {
         let id = property(1, kAudioHardwarePropertyDefaultOutputDevice, UInt32(0))
         return string(id, kAudioObjectPropertyName).contains("BlackHole")
     }
-    static var inputIsLoop: Bool {
-        let id = property(1, kAudioHardwarePropertyDefaultInputDevice, UInt32(0))
-        return string(id, kAudioObjectPropertyName).contains("BlackHole")
+    static var inputID: AudioObjectID {
+        property(1, kAudioHardwarePropertyDefaultInputDevice, UInt32(0))
     }
     static var loopID: AudioObjectID? {
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
