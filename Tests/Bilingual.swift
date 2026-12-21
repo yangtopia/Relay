@@ -46,8 +46,10 @@ import Translation
                     let source = !sentenceFirst && item.language == "ja" ? tail.crop(item.text).text : item.text
                     if sentenceFirst { precondition(item.final) }
                     let output = try await (item.language == "ja" ? jaSession : enSession).translate(source)
-                    outputs.append(output.targetText)
-                    print(String(format:"%.2f",Date().timeIntervalSince(start)), item.language,speaker ?? 0,source,output.targetText)
+                    let line = sentenceFirst ? CaptionGaps.clean(output.targetText) : output.targetText
+                    if sentenceFirst && !line.contains(where:{ $0.isLetter || $0.isNumber }) { continue }
+                    outputs.append(line)
+                    print(String(format:"%.2f",Date().timeIntervalSince(start)), item.language,speaker ?? 0,source,line)
                 }
             }
             precondition(outputs.contains { $0.contains("회의") } && outputs.contains { $0.contains("날씨") })

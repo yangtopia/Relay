@@ -193,6 +193,55 @@ struct Heard {
     var end: Double { range.end.seconds }
 }
 
+// Speech can replace a word with a run of periods on finalization. Translation
+// may also generate ellipses of its own. Keep single periods and decimal points.
+enum CaptionGaps {
+    private static let dots = try! NSRegularExpression(
+        pattern:#"(?:[.．。·・…⋯](?:[\s\p{Cf}]*[.．。·・…⋯])+|[…⋯])"#)
+
+    static func clean(_ text:String, previous:String? = nil, agreed:String = "") -> String {
+        let gaps = dots.matches(in:text,range:NSRange(text.startIndex...,in:text))
+        guard !gaps.isEmpty else { return text }
+        var result = ""
+        var start = text.startIndex
+        for gap in gaps {
+            guard let span = Range(gap.range,in:text) else { continue }
+            result += text[start..<span.lowerBound]
+            result = result.trimmingCharacters(in:.whitespacesAndNewlines)
+            start = span.upperBound
+            while start < text.endIndex && (text[start].isWhitespace || (result.isEmpty && ",、，:;".contains(text[start]))) {
+                start = text.index(after:start)
+            }
+            guard start < text.endIndex else { break }
+            let tail = text[start...]
+            // The previous two hypotheses must agree on everything restored,
+            // and the next words must match uniquely after that prefix.
+            if let previous, !agreed.isEmpty, let first = tail.first, first.isLetter,
+               let repaired = restore(before:result,tail:tail,previous:previous,agreed:agreed) {
+                result = repaired
+            } else if !result.isEmpty && !",.?!;:，。、？！)]”’".contains(text[start]) {
+                result += " "
+            }
+        }
+        result += text[start...]
+        return result.trimmingCharacters(in:.whitespacesAndNewlines)
+    }
+
+    private static func restore(before:String, tail:Substring, previous:String, agreed:String) -> String? {
+        guard agreed.hasPrefix(before) else { return nil }
+        let rest = previous.dropFirst(before.count)
+        let anchor = String(tail.prefix(10))
+        guard anchor.filter({ $0.isLetter || $0.isNumber }).count >= 4,
+              let match = rest.range(of:anchor,options:.caseInsensitive),
+              rest[match.upperBound...].range(of:anchor,options:.caseInsensitive) == nil else { return nil }
+        let prefix = String(previous[..<match.lowerBound])
+        let words = prefix.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard words.count > before.count, words.count - before.count <= 48,
+              agreed.hasPrefix(words) else { return nil }
+        return prefix
+    }
+}
+
 // Keep provisional text local. A final can be displayed immediately. In
 // particular, some Japanese results extend a single range for many sentences.
 // In that case require agreement across two hypotheses and following context.
@@ -215,17 +264,19 @@ struct SentenceGate {
             }
             reset()
         }
+        var candidate = input
+        if input.final && committed.isEmpty { candidate.text = reconcileOpening(input.text) }
+        candidate.text = CaptionGaps.clean(candidate.text,previous:previous?.text,agreed:agreedStart)
         if input.final {
-            var final = input
-            if committed.isEmpty { final.text = reconcileOpening(input.text) }
-            if let rest = remainder(final) { output.append(rest) }
+            if let rest = remainder(candidate) { output.append(rest) }
             lastFinal = input.range.end
             reset()
             return output
         }
-        agreedStart = previous?.text.commonPrefix(with:input.text,options:.caseInsensitive) ?? ""
-        defer { previous = input }
-        guard let old = previous, let before = remainder(old), let current = remainder(input),
+        guard !candidate.text.isEmpty else { return output }
+        agreedStart = previous?.text.commonPrefix(with:candidate.text,options:.caseInsensitive) ?? ""
+        defer { previous = candidate }
+        guard let old = previous, let before = remainder(old), let current = remainder(candidate),
               let end = Self.boundary(in:current, agreeingWith:before) else { return output }
         let part = String(current.text[..<end]).trimmingCharacters(in:.whitespacesAndNewlines)
         // Partial speech results have only a whole-range timestamp. Estimate

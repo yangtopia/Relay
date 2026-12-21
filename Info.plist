@@ -7,7 +7,7 @@
 <key>CFBundleIconFile</key><string>Relay.icns</string>
 <key>CFBundleName</key><string>Relay</string>
 <key>CFBundleIdentifier</key><string>local.yangtopia.Relay</string>
-<key>CFBundleVersion</key><string>21</string>
+<key>CFBundleVersion</key><string>22</string>
 <key>CFBundleShortVersionString</key><string>0.5.9</string>
 <key>CFBundleExecutable</key><string>Relay</string>
 <key>CFBundlePackageType</key><string>APPL</string>

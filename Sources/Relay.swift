@@ -280,7 +280,7 @@ import AVFoundation
                         let line = excerpt.text
                         if excerpt.rolled { sequence = CaptionSequence() }
                         if automatic { detected = result.language == "ja" ? "일본어" : "영어" }
-                        original = line
+                        if !waitForSentence { original = line }
                         // Use the mouth track at speech time, before translation.
                         let observed = speakers?.track(ending:result.end)
                         var number: Int?
@@ -294,10 +294,15 @@ import AVFoundation
                         if !mic && sameLanguage && lastInput == line {
                             output = lastOutput
                         } else {
-                            output = try await translator.translate(line).targetText
+                            let targetText = try await translator.translate(line).targetText
+                            output = waitForSentence ? CaptionGaps.clean(targetText) : targetText
                         }
                         try Task.checkCancellation()
                         if !mic && waitForSentence != sentenceFirst { break }
+                        if waitForSentence {
+                            guard output.contains(where:{ $0.isLetter || $0.isNumber }) else { continue }
+                            original = line
+                        }
                         lastLanguage = result.language
                         lastInput = line
                         lastOutput = output
