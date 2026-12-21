@@ -16,7 +16,7 @@ Apple Silicon 탑재 Mac과 macOS 26 이상이 필요합니다. [GitHub Releases
 
 <img src="screenshots/driver-install.png" width="560" alt="BlackHole이 없을 때 GitHub 배포판의 마이크 통역 카드 아래에 보이는 설치 버튼">
 
-위 화면은 가상 마이크가 없는 상태를 재현한 예시입니다. 드라이버는 Relay와 별도로 설치되므로 앱을 삭제해도 남습니다. 필요하면 [제작사의 제거 절차](https://github.com/ExistentialAudio/BlackHole#uninstall)를 따르세요.
+위 화면은 가상 마이크가 없는 상태를 재현한 예시입니다. 드라이버는 Relay와 별도로 설치되므로 앱을 삭제해도 남습니다. 필요하면 [제작사의 제거 절차](https://github.com/ExistentialAudio/BlackHole#uninstallation-instructions)를 따르세요.
 
 ## 자주 묻는 질문
 
