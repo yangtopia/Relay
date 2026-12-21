@@ -45,6 +45,21 @@ import SwiftUI
         precondition(bubbles.balloon != nil && bubbles.fadingBalloon != nil)
         let pair = render(bubbles)
         try Showcase.preview(panels[1],overlay:pair,dark:true)
+        for meeting in [false,true] {
+            let view = CaptionView(frame:CGRect(x:0,y:0,width:1128,height:635))
+            view.opacity = 75
+            view.setBubbles(meeting)
+            if meeting {
+                view.update("제 화면이 잘 보이시나요?",size:27,revision:false)
+                view.follow(CGRect(x:105,y:258,width:159,height:192))
+                precondition(view.balloon != nil)
+            } else {
+                view.update("오늘은 바닷가 마을에 왔어요.",size:28,revision:false)
+                view.update("저 기차를 타고 해안을 따라가 볼게요.",size:28,revision:false)
+            }
+            try await Task.sleep(for:.milliseconds(430))
+            try Showcase.example(render(view),meeting:meeting)
+        }
     }
 
     @MainActor static func render(_ view:NSView) -> NSBitmapImageRep {

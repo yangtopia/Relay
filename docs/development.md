@@ -9,6 +9,18 @@ Apple Silicon, macOS 26 이상, Xcode 26 이상이 필요합니다. 저장소 �
 open build/Relay.app
 ```
 
+GitHub 배포판에만 BlackHole 2ch 설치 버튼이 있습니다. 다음 검사는 공식 패키지를 임시 디렉터리에 내려받아 SHA-256과 macOS 서명 승인을 확인하고, 내용이 다른 파일을 거부하는지 검사합니다. 설치 프로그램은 실행하지 않습니다.
+
+```sh
+mkdir -p build
+swiftc -swift-version 5 -parse-as-library Sources/BlackHoleInstaller.swift Tests/Driver.swift -o build/DriverTest
+build/DriverTest
+```
+
+## GitHub 배포본 만들기
+
+Xcode에 개발자 계정으로 로그인하고 `DEVELOPER_ID`에 본인의 Developer ID Application 인증서 이름 또는 해시를 설정한 뒤 `./Distribution/notarize.sh`를 실행합니다. Apple에 공증용 앱을 제출하고 공증 티켓이 붙은 앱의 서명과 Gatekeeper 승인을 검사합니다. 결과는 `build/public` 아래 ZIP과 SHA-256 파일로 저장됩니다. 코드에 포함된 팀 정보나 비밀 키는 없습니다. Mac App Store용 빌드는 `./Distribution/package.sh store`에서 별도 샌드박스 권한으로 만들며 드라이버 다운로드 코드를 컴파일하지 않습니다.
+
 ## 테스트
 
 `./test.sh`, `./test-captions.sh`, `./test-speakers.sh`, `./test-replay.sh`, `./test-languages.sh`, `./test-voices.sh`, `./test-latency.sh`를 제공합니다. 음성 테스트에 macOS 언어팩이 필요하고 음원 변환에는 FFmpeg를 사용합니다. `./screenshots.sh`는 대화와 데스크톱을 캡처하지 않고 같은 앱 뷰에 예시 문장을 렌더링합니다.

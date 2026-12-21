@@ -28,6 +28,8 @@ for destination in ["export","upload"]:
     export = dict(method="app-store-connect" if args.variant=="store" else "developer-id",
                   destination=destination,teamID=args.team,signingStyle="automatic",
                   manageAppVersionAndBuildNumber=False,uploadSymbols=False)
+    if args.variant == "direct":
+        export.update(signingStyle="manual", signingCertificate="Developer ID Application")
     (stage / (destination + ".plist")).write_bytes(plistlib.dumps(export))
 (release / (args.variant + "-archive.path")).write_text(str(stage) + "\n")
 print(stage)

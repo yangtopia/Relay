@@ -2,7 +2,11 @@
 
 ## 설치
 
-Apple Silicon과 macOS 26 이상에서 사용합니다. [GitHub Releases](https://github.com/yangtopia/Relay/releases)에서 해당 버전의 DMG를 받아 열고 Relay를 응용 프로그램 폴더로 드래그하세요. App Store에서 설치했다면 이 단계가 필요 없습니다. 처음 수신 또는 송신할 때 화면의 지시에 따라 언어팩과 권한을 확인하세요.
+Apple Silicon 탑재 Mac과 macOS 26 이상이 필요합니다. [GitHub Releases](https://github.com/yangtopia/Relay/releases/latest)에서 Relay 앱 ZIP을 받아 압축을 풀고 Relay를 응용 프로그램 폴더로 옮기세요. App Store에서 설치했다면 이 단계가 필요 없습니다. 처음 수신 또는 송신할 때 화면의 지시에 따라 언어팩과 권한을 확인하세요.
+
+**자막만 사용하려면** 시스템 자막의 수신을 켜세요. 브라우저나 영상 앱을 바꿔도 계속 표시됩니다.
+
+**통역 음성까지 보내려면** BlackHole 2ch 가상 마이크가 필요합니다. GitHub 배포판의 마이크 통역에서 **설치…**를 누르면 공식 패키지를 내려받아 SHA-256과 macOS 서명을 검사한 뒤 설치 창을 엽니다. 관리자 인증은 macOS 설치 창에서 진행하세요. 확인에 실패하거나 App Store용 빌드를 쓴다면 [제작사 홈페이지](https://existential.audio/blackhole/)에서 2ch를 설치할 수 있습니다. 이미 설치했으면 **다시 확인**을 누르세요. 장치가 나타나지 않으면 설치 안내에 따라 재시동한 후 통화 앱의 마이크 목록을 확인하세요.
 
 ## 자주 묻는 질문
 

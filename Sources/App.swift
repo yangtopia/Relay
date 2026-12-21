@@ -25,6 +25,27 @@ struct ChannelView: View {
     @AppStorage("englishRate") private var rate = 1.04
     @StateObject private var preview = VoicePreview()
     @State private var installed = Devices.loop != nil
+    #if !APP_STORE
+    @State private var downloading = false
+    @State private var installMessage: String?
+    private func installDriver() {
+        guard !downloading else { return }
+        installed = Devices.loop != nil
+        guard !installed else { return }
+        downloading = true
+        installMessage = nil
+        Task {
+            defer { downloading = false }
+            do {
+                let file = try await BlackHoleInstaller.download()
+                installed = Devices.loop != nil
+                guard !installed else { return }
+                try await NSWorkspace.shared.open(file, configuration:NSWorkspace.OpenConfiguration())
+                installMessage = "설치 창에서 진행한 뒤 안내에 따라 Mac을 재시동하세요."
+            } catch { installMessage = error.localizedDescription }
+        }
+    }
+    #endif
     private var mic: Bool { channel.mic }
     private var accent: Color { mic ? Color(red:0.55,green:0.35,blue:0.92) : Color(red:0.01,green:0.59,blue:0.52) }
     private var status: String {
@@ -165,12 +186,19 @@ struct ChannelView: View {
                 Text("송신에는 BlackHole 2ch가 필요합니다.").foregroundStyle(.secondary)
                 Spacer()
                 #if !APP_STORE
-                Link("설치 안내",destination:URL(string:"https://existential.audio/blackhole/")!)
+                Button(downloading ? "확인 중…" : "설치…") { installDriver() }
+                    .controlSize(.small).disabled(downloading)
+                    .help("Existential Audio에서 BlackHole 2ch를 받아 확인하고 macOS 설치 창을 엽니다.")
                 #endif
                 Button("다시 확인") { installed = Devices.loop != nil }.controlSize(.small)
             }
         }.font(.callout).padding(.top,2)
         .help("Mac 입력에는 실제 마이크를 유지하고 출력은 이어폰을 권장합니다.")
+        #if !APP_STORE
+        if !installed, let installMessage {
+            Text(installMessage).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }
+        #endif
     }
 }
 

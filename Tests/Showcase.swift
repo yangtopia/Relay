@@ -36,13 +36,36 @@ import AppKit
     static func label(_ s:String,_ x:CGFloat,_ y:CGFloat,_ size:CGFloat,_ weight:NSFont.Weight,_ ink:NSColor) {
         (s as NSString).draw(at:NSPoint(x:x,y:y),withAttributes:[.font:NSFont.systemFont(ofSize:size,weight:weight),.foregroundColor:ink])
     }
+    static func example(_ overlay:NSBitmapImageRep, meeting:Bool) throws {
+        let scene = NSImage(contentsOfFile:meeting ? "docs/art/meeting.png" : "docs/art/video.png")!
+        try canvas(meeting ? "meeting" : "youtube",size:CGSize(width:1280,height:800),dark:meeting) {
+            let accent = color(meeting ? 0xd3baff : 0x84f7dc)
+            NSApp.applicationIconImage.draw(in:NSRect(x:68,y:691,width:86,height:86))
+            label(meeting ? "말하는 사람 옆에 뜨는 한국어 말풍선" : "YouTube 영상도 한국어 자막으로",171,727,37,.bold,.white)
+            label(meeting ? "Google Meet 등 화상회의에서 화자의 목소리와 입 움직임을 따라갑니다." :
+                "한 번 켜 두면 브라우저와 동영상 앱에서 들리는 말이 화면 아래에 표시됩니다.",173,694,21,.medium,color(0xd8e5f3))
+            label("Relay",1099,731,30,.bold,accent)
+            label("사용 예시",1102,702,17,.medium,color(0xd8e5f3))
+            let area = CGRect(x:76,y:33,width:1128,height:634.5)
+            let clip = NSBezierPath(roundedRect:area,xRadius:24,yRadius:24)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current?.cgContext.setShadow(offset:CGSize(width:0,height:-10),blur:26,color:color(0x020b1c,0.40).cgColor)
+            color(0x151929).setFill()
+            clip.fill()
+            NSGraphicsContext.restoreGraphicsState()
+            clip.addClip()
+            scene.draw(in:area)
+            let display = meeting ? area : area.offsetBy(dx:0,dy:36)
+            overlay.draw(in:display,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:false,hints:nil)
+        }
+    }
     static func preview(_ ui:NSBitmapImageRep,overlay:NSBitmapImageRep,dark:Bool) throws {
         try canvas(dark ? "speech" : "meet",size:CGSize(width:1280,height:800),dark:dark) {
             NSApp.applicationIconImage.draw(in:NSRect(x:58,y:649,width:76,height:76))
             label("Relay",144,661,38,.bold,.white)
             label(dark ? "말하는 사람 옆에" : "한국어로 말하면",66,530,55,.bold,.white)
             label(dark ? "한국어 말풍선" : "영어·일본어로 통역",66,457,55,.bold,color(dark ? 0xd3baff : 0x84f7dc))
-            label(dark ? "화면 속 입 움직임과 음성을 분석해" : "Google Meet에서 마이크를",68,380,26,.medium,color(0xe1eaf7))
+            label(dark ? "화면 속 입 움직임과 음성을 분석해" : "통화 앱에서 마이크를",68,380,26,.medium,color(0xe1eaf7))
             label(dark ? "화자 옆에 번역을 띄웁니다." : "BlackHole 2ch로 선택하세요.",68,341,26,.medium,color(0xe1eaf7))
             label(dark ? "말풍선 예시" : "하단 자막 예시",69,233,17,.semibold,color(0xc5d4e7))
             let overlayArea = dark ? CGRect(x:38,y:60,width:598,height:143) : CGRect(x:15,y:75,width:590,height:147.5)
