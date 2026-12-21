@@ -1,0 +1,243 @@
+import SwiftUI
+import Translation
+
+private struct SettingRow<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+    init(_ title:String, @ViewBuilder content:@escaping () -> Content) {
+        self.title = title
+        self.content = content
+    }
+    var body: some View {
+        HStack(spacing:12) {
+            Text(title).frame(width:86,alignment:.leading)
+            content()
+        }.frame(minHeight:24)
+    }
+}
+
+struct ChannelView: View {
+    @ObservedObject var channel: Channel
+    @AppStorage("captionOpacity") private var opacity = CaptionView.defaultOpacity
+    @AppStorage("size") private var size = 26.0
+    @AppStorage("bubbleFontSize") private var bubbleSize = 26.0
+    @AppStorage("englishVoice") private var speaker = EnglishVoice.heart.rawValue
+    @AppStorage("englishRate") private var rate = 1.04
+    @StateObject private var preview = VoicePreview()
+    @State private var installed = Devices.loop != nil
+    private var mic: Bool { channel.mic }
+    private var accent: Color { mic ? Color(red:0.55,green:0.35,blue:0.92) : Color(red:0.01,green:0.59,blue:0.52) }
+    private var status: String {
+        let language = channel.active && channel.automatic ? channel.detected : ""
+        let who = channel.speakerNumber.map { "화자 \($0)" } ?? ""
+        return [language,who,channel.status].filter { !$0.isEmpty }.joined(separator:" · ")
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack(spacing:12) {
+                Image(systemName:mic ? "mic.fill" : "captions.bubble.fill")
+                    .font(.system(size:18,weight:.medium)).foregroundStyle(accent)
+                    .frame(width:38,height:38).background(accent.opacity(0.12),in:RoundedRectangle(cornerRadius:11))
+                    .accessibilityHidden(true)
+                VStack(alignment:.leading,spacing:3) {
+                    Text(mic ? "마이크 통역" : "시스템 자막").font(.system(size:15,weight:.semibold))
+                    HStack(spacing:5) {
+                        Circle().fill(channel.error ? Color.red : channel.active ? accent : Color.secondary.opacity(0.45))
+                            .frame(width:6,height:6)
+                        Text(status).foregroundStyle(channel.error ? Color.red : .secondary)
+                            .font(.callout).lineLimit(2).help(status)
+                    }
+                }
+                Spacer(minLength:6)
+                Toggle(mic ? "송신" : "수신",isOn:Binding(get:{channel.active},set:{_ in channel.toggle()}))
+                    .toggleStyle(.switch).fontWeight(.medium)
+                    .help(mic ? "한국어를 번역해 BlackHole 2ch로 보냅니다." : "Mac에서 재생 중인 소리를 한국어로 번역합니다.")
+            }
+            if channel.error {
+                Button(mic ? "마이크 설정 열기…" : "화면 및 시스템 오디오 녹음 설정 열기…") {
+                    let pane = mic ? "Privacy_Microphone" : "Privacy_ScreenCapture"
+                    NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?" + pane)!)
+                }
+                .controlSize(.small)
+            }
+            Divider().padding(.vertical,2)
+            if mic { microphone } else { captions }
+            if !channel.original.isEmpty {
+                Divider()
+                VStack(alignment:.leading,spacing:3) {
+                    Text(channel.original).foregroundStyle(.secondary).lineLimit(1)
+                    Text(channel.translated).fontWeight(.medium).lineLimit(2)
+                }.textSelection(.enabled)
+            }
+        }
+        .padding(.horizontal,19).padding(.vertical,17)
+        .background(Color(nsColor:.controlBackgroundColor),in:RoundedRectangle(cornerRadius:18))
+        .overlay(RoundedRectangle(cornerRadius:18).strokeBorder(.primary.opacity(0.07)))
+        .tint(accent)
+        .background {
+            Color.clear.translationTask(channel.config) { session in await channel.run(session) }
+                .id(channel.generation)
+        }
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in installed = Devices.loop != nil }
+    }
+
+    @ViewBuilder private var captions: some View {
+        SettingRow("번역 언어") {
+            Picker("원어",selection:$channel.language) {
+                Text("자동 · 영/일").tag("auto")
+                ForEach(["en_US","ja_JP","zh_CN","fr_FR","de_DE","es_ES","it_IT","pt_BR"],id:\.self) { code in
+                    Text(Locale(identifier:"ko").localizedString(forLanguageCode:String(code.prefix(2))) ?? code).tag(code)
+                }
+            }.labelsHidden().frame(width:116,alignment:.leading).disabled(channel.active)
+            Image(systemName:"arrow.right").foregroundStyle(.secondary)
+            Text("한국어").frame(width:80,alignment:.leading)
+            Spacer()
+            Button {
+                channel.overlay.show(channel.showPrevious ? "다들 잘 들리시나요? 그럼 회의를 시작하겠습니다." : "그럼 회의를 시작하겠습니다.",preview:true)
+            } label: { Label("미리 보기",systemImage:"eye").frame(minWidth:78) }
+            .accessibilityLabel("자막 미리 보기")
+        }
+        SettingRow("표시 방식") {
+            Picker("표시 방식",selection:$channel.bubbles) {
+                Text("하단 자막").tag(false)
+                Text("말풍선").tag(true)
+            }.labelsHidden().pickerStyle(.segmented).frame(width:190,alignment:.leading).disabled(!channel.canChangeMode)
+            .help("말풍선은 화면에서 화자의 입 움직임을 분석합니다.")
+            Spacer()
+            Toggle("이전 문장 표시",isOn:$channel.showPrevious)
+                .toggleStyle(.switch).controlSize(.small)
+                .help("같은 화자의 직전 문장을 현재 자막 위에 흐리게 표시합니다.")
+        }
+        SettingRow("글자 크기") {
+            Slider(value:channel.bubbles ? $bubbleSize : $size,in:18...42,step:2)
+                .accessibilityLabel(channel.bubbles ? "말풍선 글자 크기" : "하단 자막 글자 크기")
+            value("\(Int(channel.bubbles ? bubbleSize : size)) pt")
+        }.onChange(of:channel.bubbles ? bubbleSize : size) { _, value in channel.overlay.setFontSize(value) }
+        SettingRow("배경 불투명도") {
+            Slider(value:$opacity,in:0...100,step:5).accessibilityLabel("자막 배경 불투명도")
+            value("\(Int(opacity))%")
+        }.onChange(of:opacity) { _, value in channel.overlay.setOpacity(value) }
+    }
+
+    private func value(_ string:String) -> some View {
+        Text(string).monospacedDigit().foregroundStyle(.secondary).frame(width:50,alignment:.trailing)
+    }
+
+    @ViewBuilder private var microphone: some View {
+        SettingRow("번역 언어") {
+            Text("한국어").frame(width:116,alignment:.leading)
+            Image(systemName:"arrow.right").foregroundStyle(.secondary)
+            Picker("송신 언어",selection:$channel.target) {
+                Text("영어").tag("en")
+                Text("일본어").tag("ja")
+            }.labelsHidden().frame(width:100,alignment:.leading).disabled(channel.active || preview.busy)
+            Spacer()
+            Button { preview.play(language:channel.target) } label: {
+                Label(preview.busy ? "중지" : "미리 듣기",systemImage:preview.busy ? "stop.fill" : "play.fill").frame(minWidth:78)
+            }.disabled(channel.active)
+        }
+        .onChange(of:channel.active) { _, active in if active { preview.stop() } }
+        .onDisappear { preview.stop() }
+        SettingRow("음색") {
+            if channel.target == "ja" {
+                Text("Kyoko · macOS").foregroundStyle(.secondary)
+            } else {
+                Picker("음색",selection:$speaker) {
+                    ForEach(EnglishVoice.allCases,id:\.rawValue) { voice in
+                        Text(voice.title).tag(voice.rawValue)
+                    }
+                }.labelsHidden().frame(width:190,alignment:.leading).disabled(channel.active || preview.busy)
+            }
+            Spacer()
+        }
+        SettingRow("말하기 속도") {
+            Slider(value:$rate,in:0.85...1.20,step:0.01).disabled(preview.busy).accessibilityLabel("말하기 속도")
+            value(String(format:"%.2f×",rate))
+        }
+        if let message = preview.message { Text(message).foregroundStyle(.red) }
+        HStack(spacing:6) {
+            Image(systemName:installed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(installed ? Color.green : Color.orange)
+            if installed {
+                Text("통화 앱의 마이크를 **BlackHole 2ch**로 선택하세요.").foregroundStyle(.secondary)
+            } else {
+                Text("송신에는 BlackHole 2ch가 필요합니다.").foregroundStyle(.secondary)
+                Spacer()
+                #if !APP_STORE
+                Link("설치 안내",destination:URL(string:"https://existential.audio/blackhole/")!)
+                #endif
+                Button("다시 확인") { installed = Devices.loop != nil }.controlSize(.small)
+            }
+        }.font(.callout).padding(.top,2)
+        .help("Mac 입력에는 실제 마이크를 유지하고 출력은 이어폰을 권장합니다.")
+    }
+}
+
+struct RelayPanel: View {
+    @ObservedObject var receive: Channel
+    @ObservedObject var send: Channel
+    @ObservedObject var tray: Tray
+    @State private var privacy = false
+    var body: some View {
+        VStack(alignment:.leading,spacing:14) {
+            HStack(spacing:10) {
+                Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:42,height:42)
+                    .accessibilityHidden(true)
+                Text("Relay").font(.system(size:25,weight:.bold,design:.rounded))
+                Spacer()
+                Button { tray.collapse() } label: { Label("창 숨기기",systemImage:"menubar.arrow.up.rectangle") }
+                    .help("창을 숨기고 화면 위쪽 메뉴 막대에서 Relay를 엽니다. 송수신은 유지됩니다.")
+                Button { tray.stopAll() } label: { Label("모두 중지",systemImage:"stop.fill") }
+                    .disabled(!receive.active && !send.active)
+            }
+            ChannelView(channel:receive)
+            ChannelView(channel:send)
+            HStack(spacing:15) {
+                ForEach([("자막","S"),("송신","M"),("창","R")],id:\.1) { label,key in
+                    HStack(spacing:5) {
+                        Text(label)
+                        Text("⌃⌥⌘" + key).monospaced().padding(.horizontal,5).padding(.vertical,3)
+                            .background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:5))
+                    }.foregroundStyle(tray.conflicts.contains(key) ? Color.orange : .secondary)
+                }
+                Spacer()
+                Button { privacy.toggle() } label: { Label("기기 내 처리",systemImage:"lock") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .popover(isPresented:$privacy) {
+                        VStack(alignment:.leading,spacing:10) {
+                            Text("개인정보 처리 안내").font(.headline)
+                            Text("자막은 시스템 소리를, 말풍선은 화면 속 얼굴과 입 움직임도 분석합니다. 마이크 통역은 한국어 음성을 번역해 BlackHole로 보냅니다.")
+                            Text("Relay는 인식과 번역을 이 Mac에서 처리합니다. 녹음과 영상은 저장하지 않으며 최근 문장은 다음 시작 또는 앱 종료까지 창에 남습니다. 통화 앱으로 전달된 음성은 해당 앱의 정책을 따릅니다.")
+                        }.padding(18).frame(width:310)
+                    }
+            }.font(.callout).padding(.horizontal,4)
+        }
+        .padding(.horizontal,20).padding(.bottom,18).padding(.top,15)
+        .frame(width:560).background(Color(nsColor:.windowBackgroundColor).overlay(.primary.opacity(0.035)))
+    }
+}
+
+#if !SCREENSHOTS
+@main struct RelayApp: App {
+    @StateObject var receive = Channel(mic:false)
+    @StateObject var send = Channel(mic:true)
+    @StateObject var tray = Tray()
+    var body: some Scene {
+        Window("Relay",id:"main") {
+            RelayPanel(receive:receive,send:send,tray:tray)
+                .background(WindowHook(tray:tray))
+                .onAppear { tray.configure(receive,send) }
+                .onChange(of:receive.active) { _,_ in tray.refresh() }
+                .onChange(of:send.active) { _,_ in tray.refresh() }
+                .onChange(of:receive.error) { _, failed in if failed { tray.show() } }
+                .onChange(of:send.error) { _, failed in if failed { tray.show() } }
+        }.windowResizability(.contentSize).windowStyle(.hiddenTitleBar)
+        .commands {
+            CommandGroup(replacing:.saveItem) {
+                Button("창 숨기기") { tray.hide() }.keyboardShortcut("w")
+            }
+        }
+    }
+}
+#endif

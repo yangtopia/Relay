@@ -1,0 +1,69 @@
+import AVFoundation
+import Speech
+import Translation
+
+@main struct Bilingual {
+    @MainActor static func main() async throws {
+        var preset = SpeechTranscriber.Preset.progressiveTranscription
+        preset.reportingOptions.insert(.fastResults)
+        let en = SpeechTranscriber(locale:.init(identifier:"en_US"),preset:preset)
+        let ja = SpeechTranscriber(locale:.init(identifier:"ja_JP"),preset:preset)
+        let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith:[en,ja])!
+        print(format)
+        let feed = Feed(format) { fatalError($0.localizedDescription) }
+        let window = LanguageWindow()
+        feed.languageWindow = window
+        feed.bilingual = true
+        let detector = LanguageID()
+        try await detector.start()
+        let voices = VoiceGroups()
+        try await voices.start()
+        let batches = SpeechBatches()
+        batches.listen(en,language:"en")
+        batches.listen(ja,language:"ja")
+        let english = SpeechAnalyzer(modules:[en]), japanese = SpeechAnalyzer(modules:[ja])
+        try await english.start(inputSequence:feed.pipe.stream)
+        try await japanese.start(inputSequence:feed.alternate.stream)
+        let start = Date()
+        let reader = Task {
+            var router = LanguageRouter()
+            var tail = JapaneseTail()
+            var outputs: [String] = []
+            var languages: [String] = []
+            let enSession = TranslationSession(installedSource:.init(identifier:"en"),target:.init(identifier:"ko"))
+            let jaSession = TranslationSession(installedSource:.init(identifier:"ja"),target:.init(identifier:"ko"))
+            for try await batch in batches.stream.stream {
+                let end = batch.map(\.end).max()!
+                let hint = try await detector.detect(window.window(at:end))
+                for item in router.route(batch,hint:hint) {
+                    if languages.last != item.language { languages.append(item.language) }
+                    let speaker = await voices.identify(window:window,range:item.range,final:item.final,face:nil)
+                    let source = item.language == "ja" ? tail.crop(item.text).text : item.text
+                    let output = try await (item.language == "ja" ? jaSession : enSession).translate(source)
+                    outputs.append(output.targetText)
+                    print(String(format:"%.2f",Date().timeIntervalSince(start)), item.language,speaker ?? 0,source,output.targetText)
+                }
+            }
+            precondition(outputs.contains { $0.contains("회의") } && outputs.contains { $0.contains("날씨") })
+            return languages
+        }
+        let file = try AVAudioFile(forReading:URL(fileURLWithPath:"build/mixed.wav"))
+        while file.framePosition < file.length {
+            let pcm = AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:1600)!
+            try file.read(into:pcm)
+            feed.push(pcm)
+            try await Task.sleep(for:.milliseconds(100))
+        }
+        feed.pipe.continuation.finish()
+        feed.alternate.continuation.finish()
+        async let a:Void = english.finalizeAndFinishThroughEndOfInput()
+        async let b:Void = japanese.finalizeAndFinishThroughEndOfInput()
+        _ = try await (a,b)
+        let languages = try await reader.value
+        await voices.stop()
+        await detector.stop()
+        batches.stop()
+        print("Detected", languages)
+        if languages != ["en","ja","en"] { exit(1) }
+    }
+}

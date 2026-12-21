@@ -1,0 +1,309 @@
+import AppKit
+import AVFoundation
+import ScreenCaptureKit
+import Speech
+
+struct Problem: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+// Both sources use a single serial queue per stream, preserving resampler state.
+final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    let queue = DispatchQueue(label: "relay.audio")
+    let pipe = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(256))
+    let alternate = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(256))
+    var languageWindow: LanguageWindow?
+    var bilingual = false
+    private(set) var microphone: MicrophoneFilter?
+    func startMicrophone(_ analyzer: SpeechAnalyzer, replies: BriefReplies) async throws {
+        let filter = MicrophoneFilter()
+        try await filter.start(format:format,analyzer:analyzer,replies:replies,output:pipe.continuation,failed:failed)
+        microphone = filter
+    }
+    let format: AVAudioFormat
+    private var faces: FaceFeed?
+    private var audioStart: Double?
+    func setFaces(_ output: FaceFeed?) {
+        queue.async { self.faces = output }
+    }
+    var converter: AVAudioConverter?
+    let failed: (Error) -> Void
+    init(_ format: AVAudioFormat, failed: @escaping (Error) -> Void) {
+        self.format = format
+        self.failed = failed
+    }
+    func stream(_ stream: SCStream, didStopWithError error: Error) { failed(error) }
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .audio, sample.isValid, let desc = sample.formatDescription,
+              let fmt = AVAudioFormat(cmAudioFormatDescription: desc) as AVAudioFormat?,
+              let pcm = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: UInt32(sample.numSamples)) else { return }
+        pcm.frameLength = pcm.frameCapacity
+        let status = CMSampleBufferCopyPCMDataIntoAudioBufferList(sample, at: 0, frameCount: Int32(sample.numSamples), into: pcm.mutableAudioBufferList)
+        guard status == noErr else { failed(Problem("오디오 복사 실패 (\(status))")); return }
+        let timestamp = sample.presentationTimeStamp.seconds
+        // The recognizer's clock starts once, even when video is added later.
+        if audioStart == nil && timestamp.isFinite { audioStart = timestamp }
+        if let audioStart { faces?.audio(pcm,timestamp:timestamp,start:audioStart) }
+        push(pcm)
+    }
+    func push(_ pcm: AVAudioPCMBuffer) {
+        if converter?.inputFormat != pcm.format {
+            converter = AVAudioConverter(from: pcm.format, to: format)
+            converter?.primeMethod = .none
+        }
+        let n = Double(pcm.frameLength) * format.sampleRate / pcm.format.sampleRate
+        guard let converter, let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(n.rounded(.up)) + 32)
+        else { failed(Problem("오디오 형식을 변환할 수 없어요.")); return }
+        var sent = false
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { _, flag in
+            if sent { flag.pointee = .noDataNow; return nil }
+            sent = true
+            flag.pointee = .haveData
+            return pcm
+        }
+        if status == .error { failed(error ?? Problem("오디오 변환 실패") as NSError); return }
+        if output.frameLength > 0 {
+            if let microphone {
+                microphone.raw.continuation.yield(output)
+                return
+            }
+            languageWindow?.append(output)
+            if bilingual { alternate.continuation.yield(AnalyzerInput(buffer:output)) }
+            pipe.continuation.yield(AnalyzerInput(buffer: output))
+        }
+    }
+}
+
+@MainActor final class Capture {
+    var engine: AVAudioEngine?
+    var stream: SCStream?
+    var feed: Feed?
+    private var display: SCDisplay?
+    private var faces: FaceFeed?
+    var displayID: CGDirectDisplayID? { display?.displayID }
+    private func configuration(_ display: SCDisplay, video: Bool) -> SCStreamConfiguration {
+        let config = SCStreamConfiguration()
+        config.capturesAudio = true
+        config.excludesCurrentProcessAudio = true
+        config.sampleRate = 48000
+        config.channelCount = 2
+        config.width = 16
+        config.height = 16
+        config.minimumFrameInterval = CMTime(value:1,timescale:1)
+        if video {
+            let scale = min(1, 1280.0 / Double(max(display.width,display.height)))
+            config.width = max(2,Int(Double(display.width) * scale) / 2 * 2)
+            config.height = max(2,Int(Double(display.height) * scale) / 2 * 2)
+            config.pixelFormat = kCVPixelFormatType_32BGRA
+            config.minimumFrameInterval = CMTime(value:1,timescale:15)
+            config.showsCursor = false
+            config.queueDepth = 3
+        }
+        return config
+    }
+    private func addFaces(_ output: FaceFeed, to stream: SCStream) throws {
+        try stream.addStreamOutput(output,type:.screen,sampleHandlerQueue:output.queue)
+        faces = output
+        feed?.setFaces(output)
+    }
+    // Only change the screen output. Keep the audio stream and both speech
+    // analyzers alive so switching modes doesn't interrupt a sentence.
+    func changeFaces(_ output: FaceFeed?) async throws {
+        guard let stream, let display else { return }
+        if let faces {
+            faces.callback = nil
+            feed?.setFaces(nil)
+            try stream.removeStreamOutput(faces,type:.screen)
+            self.faces = nil
+        }
+        try await stream.updateConfiguration(configuration(display,video:output != nil))
+        guard stream === self.stream else { return }
+        if let output { try addFaces(output,to:stream) }
+    }
+    func start(_ feed: Feed, mic: Bool, faces: FaceFeed? = nil) async throws {
+        self.feed = feed
+        if mic {
+            guard await AVCaptureDevice.requestAccess(for: .audio) else { throw Problem("시스템 설정의 개인정보 보호 및 보안에서 마이크를 허용하세요.") }
+            try Task.checkCancellation()
+            guard !Devices.inputIsLoop else { throw Problem("시스템 입력을 실제 마이크로 변경하세요.") }
+            let engine = AVAudioEngine()
+            self.engine = engine
+            let node = engine.inputNode
+            let f = node.outputFormat(forBus: 0)
+            guard f.sampleRate > 0, f.channelCount > 0 else { throw Problem("마이크를 연결하세요.") }
+            node.installTap(onBus: 0, bufferSize: 2048, format: f) { buffer, _ in
+                guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return }
+                copy.frameLength = buffer.frameLength
+                let dst = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+                for (i, src) in UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList).enumerated() {
+                    memcpy(dst[i].mData!, src.mData!, Int(src.mDataByteSize))
+                }
+                feed.queue.async { feed.push(copy) }
+            }
+            try engine.start()
+        } else {
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            try Task.checkCancellation()
+            let selected = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+            let number = selected?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32
+            guard let display = content.displays.first(where: { $0.displayID == number }) ?? content.displays.first else { throw Problem("화면을 찾을 수 없어요.") }
+            self.display = display
+            let ownApps = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+            let filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: [])
+            let config = configuration(display,video:faces != nil)
+            let stream = SCStream(filter: filter, configuration: config, delegate: feed)
+            self.stream = stream
+            try stream.addStreamOutput(feed, type: .audio, sampleHandlerQueue: feed.queue)
+            if let faces { try addFaces(faces,to:stream) }
+            try await stream.startCapture()
+        }
+    }
+    func stop() {
+        faces?.callback = nil
+        faces = nil
+        feed?.setFaces(nil)
+        feed?.microphone?.cancel()
+        feed?.alternate.continuation.finish()
+        feed?.pipe.continuation.finish()
+        if let engine { engine.stop(); engine.inputNode.removeTap(onBus: 0) }
+        if let stream { Task { try? await stream.stopCapture() } }
+        stream = nil
+        display = nil
+        engine = nil
+        feed = nil
+    }
+}
+
+enum Devices {
+    static func property<T>(_ id: AudioObjectID, _ key: AudioObjectPropertySelector, _ initial: T) -> T {
+        var addr = AudioObjectPropertyAddress(mSelector: key, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
+        var size = UInt32(MemoryLayout<T>.size)
+        var result = initial
+        let status = withUnsafeMutableBytes(of: &result) {
+            AudioObjectGetPropertyData(id, &addr, 0, nil, &size, $0.baseAddress!)
+        }
+        return status == 0 ? result : initial
+    }
+    static func string(_ id: UInt32, _ key: UInt32) -> String {
+        property(id, key, nil as Unmanaged<CFString>?)?.takeRetainedValue() as String? ?? ""
+    }
+    static var outputIsLoop: Bool {
+        let id = property(1, kAudioHardwarePropertyDefaultOutputDevice, UInt32(0))
+        return string(id, kAudioObjectPropertyName).contains("BlackHole")
+    }
+    static var inputIsLoop: Bool {
+        let id = property(1, kAudioHardwarePropertyDefaultInputDevice, UInt32(0))
+        return string(id, kAudioObjectPropertyName).contains("BlackHole")
+    }
+    static var loopID: AudioObjectID? {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(1, &addr, 0, nil, &size) == 0 else { return nil }
+        var ids = [UInt32](repeating: 0, count: Int(size)/4)
+        guard !ids.isEmpty, AudioObjectGetPropertyData(1, &addr, 0, nil, &size, &ids) == 0 else { return nil }
+        return ids.first(where: { string($0,kAudioObjectPropertyName) == "BlackHole 2ch" })
+    }
+    static var loop: String? {
+        guard let id = loopID else { return nil }
+        let uid = string(id,kAudioDevicePropertyDeviceUID)
+        return uid.isEmpty ? nil : uid
+    }
+}
+
+@MainActor final class Voice {
+    var player: AVAudioPlayer?
+    private var synthesizer: AVSpeechSynthesizer?
+    var reference: PlaybackReference?
+    func stop() {
+        synthesizer?.stopSpeaking(at:.immediate)
+        synthesizer = nil
+        player?.stop()
+        player = nil
+    }
+
+    func render(_ text: String, language: String = "en") async throws -> AVAudioPlayer {
+        let settings = UserDefaults.standard
+        let choice = EnglishVoice(rawValue:settings.integer(forKey:"englishVoice")) ?? .heart
+        let rate = min(1.2, max(0.85, settings.object(forKey:"englishRate") as? Double ?? 1.04))
+        let wav: Data
+        if language == "ja" || choice == .samantha {
+            wav = try await systemVoice(text,japanese:language == "ja",rate:rate)
+        } else {
+            wav = try await Kokoro.shared.render(text,voice:choice,speed:rate)
+        }
+        try Task.checkCancellation()
+        let sound = try AVAudioPlayer(data:wav)
+        reference?.appendPCM16Wave(wav,rate:sound.format.sampleRate)
+        return sound
+    }
+
+    // Render to memory. Never let the synthesizer select a playback device.
+    private func systemVoice(_ text:String, japanese:Bool, rate:Double) async throws -> Data {
+        let line = AVSpeechUtterance(string:text)
+        let id = japanese ? "com.apple.voice.compact.ja-JP.Kyoko" : "com.apple.voice.compact.en-US.Samantha"
+        guard let voice = AVSpeechSynthesisVoice(identifier:id) else {
+            throw Problem(japanese ? "macOS에서 Kyoko 음성을 설치해 주세요." : "macOS에서 Samantha 음성을 설치해 주세요.")
+        }
+        line.voice = voice
+        line.rate = AVSpeechUtteranceDefaultSpeechRate * Float(rate)
+        let engine = AVSpeechSynthesizer()
+        synthesizer = engine
+        defer {
+            engine.stopSpeaking(at:.immediate)
+            if synthesizer === engine { synthesizer = nil }
+        }
+        let stream = AsyncThrowingStream<(Int,[Float]),Error>.makeStream()
+        engine.write(line) { @Sendable buffer in
+            guard let audio = buffer as? AVAudioPCMBuffer, audio.frameLength > 0 else {
+                stream.continuation.finish()
+                return
+            }
+            guard audio.format.channelCount == 1, let samples = audio.floatChannelData?[0] else {
+                stream.continuation.finish(throwing:Problem("지원하지 않는 시스템 음성 형식입니다."))
+                return
+            }
+            // AVSpeechSynthesizer reuses its buffer after the callback.
+            stream.continuation.yield((Int(audio.format.sampleRate),Array(UnsafeBufferPointer(start:samples,count:Int(audio.frameLength)))))
+        }
+        var hz = 0
+        var samples = [Int16]()
+        for try await (frequency, values) in stream.stream {
+            try Task.checkCancellation()
+            guard hz == 0 || hz == frequency else { throw Problem("시스템 음성의 샘플링 속도가 바뀌었습니다.") }
+            hz = frequency
+            samples.append(contentsOf:values.map { Int16(clamping:Int(($0 * 32767).rounded())) })
+        }
+        try Task.checkCancellation()
+        guard hz > 0, !samples.isEmpty else { throw Problem("시스템 음성을 생성하지 못했어요.") }
+        let bytes = samples.count * 2
+        var wav = Data("RIFF".utf8)
+        func number(_ value:Int, _ width:Int = 4) {
+            withUnsafeBytes(of:UInt32(value).littleEndian) { wav.append(contentsOf:$0.prefix(width)) }
+        }
+        number(bytes + 36)
+        wav.append(contentsOf:"WAVEfmt ".utf8)
+        number(16); number(1,2); number(1,2); number(hz); number(hz*2); number(2,2); number(16,2)
+        wav.append(contentsOf:"data".utf8)
+        number(bytes)
+        samples.withUnsafeBytes { wav.append(contentsOf:$0) }
+        return wav
+    }
+
+    func send(_ text:String, language:String = "en") async throws {
+        try Task.checkCancellation()
+        let sound = try await render(text,language:language)
+        try Task.checkCancellation()
+        guard let uid = Devices.loop else { throw Problem("BlackHole 2ch 연결이 끊겼어요.") }
+        player = sound
+        defer { sound.stop(); player = nil }
+        sound.currentDevice = uid
+        guard sound.prepareToPlay(), sound.currentDevice == uid, sound.play() else { throw Problem("가상 마이크를 열 수 없어요.") }
+        while sound.isPlaying {
+            guard sound.currentDevice == uid, Devices.loop == uid else { throw Problem("출력 장치가 변경되어 송신을 중지했어요.") }
+            try await Task.sleep(for: .milliseconds(80))
+        }
+    }
+}
