@@ -9,27 +9,73 @@ struct Problem: LocalizedError {
     var errorDescription: String? { message }
 }
 
+// One continuous capture clock, independent speech recognition per utterance.
+// The next segment buffers audio while the previous one finishes decoding.
+struct CaptionTurn: Sendable {
+    static let pauseLength = 0.36
+    typealias Lane = (stream:AsyncStream<AnalyzerInput>,continuation:AsyncStream<AnalyzerInput>.Continuation)
+    let start: CMTime
+    let primary: Lane
+    let alternate: Lane?
+    init(start:CMTime,bilingual:Bool) {
+        self.start = start
+        primary = AsyncStream.makeStream(bufferingPolicy:.bufferingNewest(256))
+        alternate = bilingual ? AsyncStream.makeStream(bufferingPolicy:.bufferingNewest(256)) : nil
+    }
+    func finish() {
+        primary.continuation.finish()
+        alternate?.continuation.finish()
+    }
+}
+
 // Both sources use a single serial queue per stream, preserving resampler state.
 final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     let queue = DispatchQueue(label: "relay.audio")
     let pipe = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(256))
-    let alternate = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(256))
     var languageWindow: LanguageWindow?
-    var bilingual = false
+    private var turns: AsyncStream<CaptionTurn>.Continuation?
+    private var bilingual = false
+    private var current: CaptionTurn?
     private var captionFrames: Int64 = 0
-    private var captionPause = MicPause(threshold:0.68)
-    private var finishCaption: ((CMTime) -> Void)?
+    private var captionPause: MicPause?
 
-    // The analyzer's clock includes all samples, even while the user is in
-    // real-time mode. Change the pause detector on the capture queue only.
-    func captionPauses(_ primary: SpeechAnalyzer, _ secondary: SpeechAnalyzer?, enabled: Bool) {
+    // Configure before capture starts. Changes during capture run on the
+    // audio queue, so no samples go to two turns or fall between turns.
+    func captionTurns(bilingual:Bool) -> AsyncStream<CaptionTurn> {
+        self.bilingual = bilingual
+        let stream = AsyncStream<CaptionTurn>.makeStream(bufferingPolicy:.bufferingNewest(8))
+        turns = stream.continuation
+        return stream.stream
+    }
+    func captionPauses(enabled:Bool) {
+        queue.async { self.captionPause = enabled ? MicPause(threshold:CaptionTurn.pauseLength) : nil }
+    }
+    func finishCaptions() {
         queue.async {
-            self.captionPause = MicPause(threshold:0.68)
-            guard enabled else { self.finishCaption = nil; return }
-            self.finishCaption = { end in
-                Task { try? await primary.finalize(through:end) }
-                if let secondary { Task { try? await secondary.finalize(through:end) } }
-            }
+            self.current?.finish()
+            self.current = nil
+            self.turns?.finish()
+            self.turns = nil
+        }
+    }
+    private func pushCaption(_ buffer: AVAudioPCMBuffer) {
+        guard let turns else {
+            pipe.continuation.yield(AnalyzerInput(buffer:buffer))
+            return
+        }
+        if current == nil {
+            let start = CMTime(value:captionFrames,timescale:CMTimeScale(format.sampleRate))
+            let turn = CaptionTurn(start:start,bilingual:bilingual)
+            current = turn
+            turns.yield(turn)
+        }
+        let input = AnalyzerInput(buffer:buffer)
+        current?.primary.continuation.yield(input)
+        current?.alternate?.continuation.yield(input)
+        captionFrames += Int64(buffer.frameLength)
+        if captionPause?.boundary(buffer) == true {
+            current?.finish()
+            current = nil
         }
     }
     private(set) var microphone: MicrophoneFilter?
@@ -87,14 +133,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
                 return
             }
             languageWindow?.append(output)
-            if bilingual { alternate.continuation.yield(AnalyzerInput(buffer:output)) }
-            pipe.continuation.yield(AnalyzerInput(buffer: output))
-            captionFrames += Int64(output.frameLength)
-            if let finishCaption, captionPause.boundary(output) {
-                // Leave already-delivered silence after the requested endpoint.
-                let end = captionFrames - Int64(0.22 * format.sampleRate)
-                finishCaption(CMTime(value:end,timescale:CMTimeScale(format.sampleRate)))
-            }
+            pushCaption(output)
         }
     }
 }
@@ -188,7 +227,7 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         faces = nil
         feed?.setFaces(nil)
         feed?.microphone?.cancel()
-        feed?.alternate.continuation.finish()
+        feed?.finishCaptions()
         feed?.pipe.continuation.finish()
         if let engine { engine.stop(); engine.inputNode.removeTap(onBus: 0) }
         if let stream { Task { try? await stream.stopCapture() } }

@@ -209,13 +209,11 @@ import AVFoundation
                 let feed = Feed(format) { [weak self] e in
                     Task { @MainActor in if self?.generation == token { self?.fail(e) } }
                 }
-                let analyzer = SpeechAnalyzer(modules: [module])
-                let alternate = other.map { SpeechAnalyzer(modules:[$0]) }
+                let analyzer = mic ? SpeechAnalyzer(modules:[module]) : nil
                 let detector = automatic ? LanguageID() : nil
                 let canAnalyze = !mic && format.sampleRate == 16000 && format.commonFormat == .pcmFormatInt16 && format.channelCount == 1
                 let window = canAnalyze ? LanguageWindow() : nil
                 let voices = canAnalyze ? VoiceGroups() : nil
-                feed.bilingual = automatic
                 feed.languageWindow = window
                 let batches = SpeechBatches()
                 defer {
@@ -224,20 +222,18 @@ import AVFoundation
                     Task {
                         await voices?.stop()
                         await detector?.stop()
-                        await alternate?.cancelAndFinishNow()
-                        await analyzer.cancelAndFinishNow()
+                        await analyzer?.cancelAndFinishNow()
                     }
                 }
                 try await detector?.start()
                 try? await voices?.start()
-                batches.listen(module,language:automatic ? "en" : language,microphone:mic)
-                if let other { batches.listen(other,language:"ja") }
-                try await alternate?.start(inputSequence:feed.alternate.stream)
-                try await analyzer.start(inputSequence: feed.pipe.stream)
-                if mic {
+                if let analyzer {
+                    batches.listen(module,language:language,microphone:true)
+                    try await analyzer.start(inputSequence:feed.pipe.stream)
                     try await feed.startMicrophone(analyzer,replies:batches.replies)
                 } else {
-                    setCaptionPauses = { enabled in feed.captionPauses(analyzer,alternate,enabled:enabled) }
+                    batches.receive(feed,locale:supported,language:automatic ? "en" : language,bilingual:automatic)
+                    setCaptionPauses = { enabled in feed.captionPauses(enabled:enabled) }
                     setCaptionPauses?(sentenceFirst)
                 }
                 try Task.checkCancellation()

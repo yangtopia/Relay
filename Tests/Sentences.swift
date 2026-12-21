@@ -68,6 +68,11 @@ import CoreMedia
         precondition(accept(first + ", " + second,68) == [first])
         precondition(accept(first + ", " + second + ".",76,final:true) == [second + "."])
         gate = SentenceGate()
+        let schedule = "Before we start the meeting, I would like to review this week's schedule"
+        precondition(accept(schedule,34).isEmpty)
+        precondition(accept(schedule + ", and we should",45) == [schedule])
+        precondition(accept(schedule + ", and we should check the budget.",60,final:true) == ["and we should check the budget."])
+        gate = SentenceGate()
         precondition(accept("We need to test the final version before we send",82).isEmpty)
         precondition(accept("We need to test the final version before we send the files",95).count == 1)
         gate = SentenceGate()

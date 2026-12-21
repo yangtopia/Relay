@@ -362,9 +362,10 @@ struct SentenceGate {
                 return span.upperBound
             }
         }
-        // A late comma often arrives just before the full sentence. Give
-        // Speech another update to finish it before splitting a long turn.
-        guard previous.range.duration.seconds >= 5, current.range.duration.seconds >= 6.5,
+        // A long, stable clause can stand on its own earlier than a short
+        // introductory phrase. Keep two words of context for either case.
+        let duration = current.range.duration.seconds
+        guard previous.range.duration.seconds >= 2.5, duration >= 3.5,
               common.count >= 14, let last = text.last, !".!?。！？".contains(last) else { return nil }
         // Prefer a stable clause, keeping at least two words of lookahead
         // for long, unpunctuated speech. Never split a word or a number.
@@ -373,15 +374,20 @@ struct SentenceGate {
         words.string = text
         let tokens = words.tokens(for:text.startIndex..<text.endIndex)
         guard tokens.count >= 6 else { return nil }
-        var fallback: String.Index?
+        var clause: String.Index?, fallback: String.Index?
+        let stable = common.count
         for i in 3..<(tokens.count-2) {
             let end = tokens[i].upperBound
-            guard text.distance(from:text.startIndex,to:end) < common.count else { break }
-            fallback = end
+            let length = text.distance(from:text.startIndex,to:end)
+            guard length <= stable else { break }
             let gap = text[end..<tokens[i+1].lowerBound]
-            if gap.contains(where:{ ",;:、，；：".contains($0) }) { return end }
+            if length < stable { fallback = end }
+            guard gap.contains(where:{ ",;:、，；：".contains($0) }) else { continue }
+            if i >= 9 || (duration >= 5.5 && previous.range.duration.seconds >= 4.5) {
+                clause = end
+            }
         }
-        return current.range.duration.seconds >= 9 ? fallback : nil
+        return clause ?? (duration >= 6.5 ? fallback : nil)
     }
 }
 
@@ -445,38 +451,81 @@ struct MicTranscript {
     private var readers: [Task<Void,Never>] = []
     private var pending: [Heard] = []
     private var timer: Task<Void,Never>?
-    private var remaining = 0
-    func listen(_ module:SpeechTranscriber, language:String, microphone:Bool = false) {
-        remaining += 1
+    private var bilingual = false
+    func listen(_ module:SpeechTranscriber, language:String, microphone:Bool) {
         readers.append(Task {
             do {
-                var micTranscript = MicTranscript()
-                for try await r in module.results {
-                    if Task.isCancelled { return }
-                    let text: String
-                    if microphone {
-                        guard r.isFinal, let fresh = micTranscript.accept(r.text,range:r.range),
-                              replies.allows(fresh,range:r.range) else { continue }
-                        text = fresh
-                    } else {
-                        text = String(r.text.characters).trimmingCharacters(in:.whitespacesAndNewlines)
-                    }
-                    if text.isEmpty { continue }
-                    let value = Heard(text:text,range:r.range,final:r.isFinal,language:language)
-                    if microphone { stream.continuation.yield([value]); continue }
-                    pending.removeAll { $0.language == language && !$0.final && $0.range.start == value.range.start }
-                    pending.append(value)
-                    if timer == nil {
-                        timer = Task {
-                            do { try await Task.sleep(for:.milliseconds(75)) } catch { return }
-                            flush()
-                        }
-                    }
-                }
-                remaining -= 1
-                if remaining == 0 { flush(); stream.continuation.finish() }
+                try await read(module,language:language,microphone:microphone,offset:.zero)
+                flush()
+                stream.continuation.finish()
             } catch { stream.continuation.finish(throwing:error) }
         })
+    }
+
+    func receive(_ feed:Feed, locale:Locale, language:String, bilingual:Bool) {
+        self.bilingual = bilingual
+        let turns = feed.captionTurns(bilingual:bilingual)
+        readers.append(Task {
+            do {
+                for await turn in turns {
+                    try Task.checkCancellation()
+                    async let first: Void = recognize(turn.primary.stream,locale:locale,language:language,offset:turn.start)
+                    if let other = turn.alternate {
+                        try await recognize(other.stream,locale:Locale(identifier:"ja_JP"),language:"ja",offset:turn.start)
+                    }
+                    try await first
+                    // No further revisions can arrive from either lane.
+                    flush()
+                }
+                stream.continuation.finish()
+            } catch { stream.continuation.finish(throwing:error) }
+        })
+    }
+
+    // Closing one input is different from repeatedly forcing the same
+    // analyzer to finalize, which can turn later English words into dots.
+    private func recognize(_ audio:AsyncStream<AnalyzerInput>, locale:Locale, language:String, offset:CMTime) async throws {
+        let module = SpeechTranscriber(locale:locale,preset:.progressiveTranscription)
+        let analyzer = SpeechAnalyzer(modules:[module])
+        let reader = Task { try await read(module,language:language,microphone:false,offset:offset) }
+        do {
+            _ = try await analyzer.analyzeSequence(audio)
+            try Task.checkCancellation()
+            try await analyzer.finalizeAndFinishThroughEndOfInput()
+            try await reader.value
+        } catch {
+            reader.cancel()
+            await analyzer.cancelAndFinishNow()
+            throw error
+        }
+    }
+
+    private func read(_ module:SpeechTranscriber, language:String, microphone:Bool, offset:CMTime) async throws {
+        var micTranscript = MicTranscript()
+        for try await r in module.results {
+            try Task.checkCancellation()
+            let text: String
+            if microphone {
+                guard r.isFinal, let fresh = micTranscript.accept(r.text,range:r.range),
+                      replies.allows(fresh,range:r.range) else { continue }
+                text = fresh
+            } else {
+                text = String(r.text.characters).trimmingCharacters(in:.whitespacesAndNewlines)
+            }
+            if text.isEmpty { continue }
+            let range = CMTimeRange(start:r.range.start + offset,duration:r.range.duration)
+            let value = Heard(text:text,range:range,final:r.isFinal,language:language)
+            if microphone { stream.continuation.yield([value]); continue }
+            pending.removeAll { $0.language == language && !$0.final && $0.range.start == value.range.start }
+            pending.append(value)
+            if r.isFinal && !bilingual { flush(); continue }
+            if timer == nil {
+                timer = Task {
+                    do { try await Task.sleep(for:.milliseconds(75)) } catch { return }
+                    flush()
+                }
+            }
+        }
     }
     private func flush() {
         timer?.cancel()

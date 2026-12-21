@@ -14,18 +14,13 @@ import Translation
         let feed = Feed(format) { fatalError($0.localizedDescription) }
         let window = LanguageWindow()
         feed.languageWindow = window
-        feed.bilingual = true
         let detector = LanguageID()
         try await detector.start()
         let voices = VoiceGroups()
         try await voices.start()
         let batches = SpeechBatches()
-        batches.listen(en,language:"en")
-        batches.listen(ja,language:"ja")
-        let english = SpeechAnalyzer(modules:[en]), japanese = SpeechAnalyzer(modules:[ja])
-        try await english.start(inputSequence:feed.pipe.stream)
-        try await japanese.start(inputSequence:feed.alternate.stream)
-        feed.captionPauses(english,japanese,enabled:sentenceFirst)
+        batches.receive(feed,locale:.init(identifier:"en_US"),language:"en",bilingual:true)
+        feed.captionPauses(enabled:sentenceFirst)
         let start = Date()
         let reader = Task {
             var router = LanguageRouter()
@@ -63,11 +58,7 @@ import Translation
             feed.queue.sync { feed.push(pcm) }
             try await Task.sleep(for:.milliseconds(100))
         }
-        feed.pipe.continuation.finish()
-        feed.alternate.continuation.finish()
-        async let a:Void = english.finalizeAndFinishThroughEndOfInput()
-        async let b:Void = japanese.finalizeAndFinishThroughEndOfInput()
-        _ = try await (a,b)
+        feed.finishCaptions()
         let languages = try await reader.value
         await voices.stop()
         await detector.stop()
