@@ -1,31 +1,45 @@
 import SwiftUI
 import Carbon
+import Combine
 
 @MainActor final class Tray: NSObject, ObservableObject, NSMenuDelegate {
     weak var window: NSWindow?
     var receive: Channel?
     var send: Channel?
     private var registrations: [EventHotKeyRef] = []
+    private var listeners = Set<AnyCancellable>()
     @Published var conflicts: [String] = []
     private var statusItem: NSStatusItem?
     func attach(_ w: NSWindow) {
         window = w
-        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton] {
-            w.standardWindowButton(kind)?.target = self
-            w.standardWindowButton(kind)?.action = #selector(hide)
-        }
+        let close = w.standardWindowButton(.closeButton)
+        close?.target = self
+        close?.action = #selector(hide)
+        close?.toolTip = "창 닫기 · 자막과 통역은 계속됩니다 (⌘W)"
     }
     func configure(_ receive: Channel, _ send: Channel) {
         guard self.receive == nil else { return }
         self.receive = receive
         self.send = send
-        let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
+        let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
+        item.autosaveName = "Relay"
         let menu = NSMenu(title:"Relay")
         menu.autoenablesItems = false
         menu.delegate = self
         item.menu = menu
         statusItem = item
         refresh()
+        // A hidden SwiftUI window need not render again for menu updates.
+        for channel in [receive,send] {
+            channel.$active.removeDuplicates().receive(on:DispatchQueue.main)
+                .sink { [weak self] _ in self?.refresh() }.store(in:&listeners)
+            channel.$error.combineLatest(channel.$download)
+                .receive(on:DispatchQueue.main)
+                .sink { [weak self,weak channel] _,_ in
+                    guard let channel, channel.error || channel.download != nil else { return }
+                    self?.show()
+                }.store(in:&listeners)
+        }
         // Targeted key events within Relay can bypass Carbon's system hotkeys.
         NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
             guard event.modifierFlags.intersection([.command,.control,.option,.shift]) == [.command,.control,.option],
@@ -62,22 +76,18 @@ import Carbon
     // Keep the same icon in the status area, including while the window is open.
     func refresh() {
         guard let button = statusItem?.button, let receive, let send else { return }
-        let icon = NSApp.applicationIconImage!
         let rx = receive.active, tx = send.active
         let label = "Relay · 자막 " + (rx ? "켬" : "끔") + " · 마이크 송신 " + (tx ? "켬" : "끔")
         button.toolTip = label
         button.setAccessibilityLabel(label)
-        button.image = NSImage(size:NSSize(width:20,height:20),flipped:false) { _ in
-            icon.draw(in:NSRect(x:-1,y:-1,width:22,height:22))
-            for (active, y, color) in [(rx,CGFloat(2),NSColor.systemMint),(tx,CGFloat(12),NSColor.systemOrange)] where active {
-                let dot = NSBezierPath(ovalIn:NSRect(x:13,y:y,width:6,height:6))
-                NSColor.black.setStroke()
-                dot.lineWidth = 1.5
-                dot.stroke()
-                color.setFill()
-                dot.fill()
-            }
-            return true
+        let symbol = tx ? "waveform.badge.mic" : (rx ? "waveform.circle.fill" : "waveform")
+        if let image = NSImage(systemSymbolName:symbol, accessibilityDescription:label) {
+            image.isTemplate = true
+            button.image = image
+            button.title = ""
+        } else {
+            button.image = nil
+            button.title = "Relay"
         }
     }
     func menuNeedsUpdate(_ menu:NSMenu) {
@@ -94,6 +104,7 @@ import Carbon
         menu.addItem(.separator())
         add(receive.active ? "시스템 자막 끄기" : "시스템 자막 켜기",#selector(toggleReceive),key:"s",checked:receive.active)
         add(send.active ? "마이크 송신 끄기" : "마이크 송신 켜기",#selector(toggleSend),key:"m",checked:send.active)
+        add("문장 우선",#selector(toggleTiming),checked:receive.sentenceFirst)
         add("이전 문장 표시",#selector(toggleHistory),checked:receive.showPrevious)
         if !conflicts.isEmpty { add("단축키 충돌 · " + conflicts.joined(separator:", "),nil) }
         menu.addItem(.separator())
@@ -104,19 +115,13 @@ import Carbon
     @objc private func toggleReceive() { performKey(1) }
     @objc private func toggleSend() { performKey(2) }
     @objc private func toggleHistory() { receive?.showPrevious.toggle() }
+    @objc private func toggleTiming() { receive?.sentenceFirst.toggle() }
     @objc func stopAll() { receive?.stop(); send?.stop() }
     @objc private func quit() { NSApp.terminate(nil) }
 
-    // Show the controls at the actual menu bar location on explicit collapse.
-    func collapse() {
-        hide()
-        DispatchQueue.main.async { [weak self] in
-            guard let button = self?.statusItem?.button, button.window?.isVisible == true else { return }
-            button.performClick(nil)
-        }
-    }
     @objc func hide() {
         if window == nil, let w = NSApp.windows.first(where:{ $0.title == "Relay" }) { attach(w) }
+        guard receive?.download == nil, send?.download == nil else { return }
         window?.orderOut(nil)
         NSApp.setActivationPolicy(.accessory)
     }

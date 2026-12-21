@@ -16,6 +16,22 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
     let alternate = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(256))
     var languageWindow: LanguageWindow?
     var bilingual = false
+    private var captionFrames: Int64 = 0
+    private var captionPause = MicPause(threshold:0.68)
+    private var finishCaption: ((CMTime) -> Void)?
+
+    // The analyzer's clock includes all samples, even while the user is in
+    // real-time mode. Change the pause detector on the capture queue only.
+    func captionPauses(_ primary: SpeechAnalyzer, _ secondary: SpeechAnalyzer?, enabled: Bool) {
+        queue.async {
+            self.captionPause = MicPause(threshold:0.68)
+            guard enabled else { self.finishCaption = nil; return }
+            self.finishCaption = { end in
+                Task { try? await primary.finalize(through:end) }
+                if let secondary { Task { try? await secondary.finalize(through:end) } }
+            }
+        }
+    }
     private(set) var microphone: MicrophoneFilter?
     func startMicrophone(_ analyzer: SpeechAnalyzer, replies: BriefReplies) async throws {
         let filter = MicrophoneFilter()
@@ -73,6 +89,12 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
             languageWindow?.append(output)
             if bilingual { alternate.continuation.yield(AnalyzerInput(buffer:output)) }
             pipe.continuation.yield(AnalyzerInput(buffer: output))
+            captionFrames += Int64(output.frameLength)
+            if let finishCaption, captionPause.boundary(output) {
+                // Leave already-delivered silence after the requested endpoint.
+                let end = captionFrames - Int64(0.22 * format.sampleRate)
+                finishCaption(CMTime(value:end,timescale:CMTimeScale(format.sampleRate)))
+            }
         }
     }
 }

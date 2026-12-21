@@ -97,8 +97,11 @@ struct ChannelView: View {
         .overlay(RoundedRectangle(cornerRadius:18).strokeBorder(.primary.opacity(0.07)))
         .tint(accent)
         .background {
-            Color.clear.translationTask(channel.config) { session in await channel.run(session) }
-                .id(channel.generation)
+            if let request = channel.download {
+                Color.clear.translationTask(request.config) { session in
+                    await channel.prepare(request, session: session)
+                }.id(request.id)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in installed = Devices.loop != nil }
     }
@@ -130,6 +133,15 @@ struct ChannelView: View {
                 .toggleStyle(.switch).controlSize(.small)
                 .help("같은 화자의 직전 문장을 현재 자막 위에 흐리게 표시합니다.")
         }
+        SettingRow("표시 시점") {
+            Picker("표시 시점",selection:$channel.sentenceFirst) {
+                Text("문장 우선").tag(true)
+                Text("실시간").tag(false)
+            }.labelsHidden().pickerStyle(.segmented).frame(width:190,alignment:.leading)
+            Spacer()
+            Text(channel.sentenceFirst ? "문장이 끝나면 표시" : "말하는 동안 계속 갱신")
+                .font(.callout).foregroundStyle(.secondary)
+        }.help("문장 우선은 말이 길어지면 구절 단위로 표시합니다. 마이크 송신에는 영향을 주지 않습니다.")
         SettingRow("글자 크기") {
             Slider(value:channel.bubbles ? $bubbleSize : $size,in:18...42,step:2)
                 .accessibilityLabel(channel.bubbles ? "말풍선 글자 크기" : "하단 자막 글자 크기")
@@ -214,8 +226,6 @@ struct RelayPanel: View {
                     .accessibilityHidden(true)
                 Text("Relay").font(.system(size:25,weight:.bold,design:.rounded))
                 Spacer()
-                Button { tray.collapse() } label: { Label("창 숨기기",systemImage:"menubar.arrow.up.rectangle") }
-                    .help("창을 숨기고 화면 위쪽 메뉴 막대에서 Relay를 엽니다. 송수신은 유지됩니다.")
                 Button { tray.stopAll() } label: { Label("모두 중지",systemImage:"stop.fill") }
                     .disabled(!receive.active && !send.active)
             }
@@ -247,23 +257,36 @@ struct RelayPanel: View {
 }
 
 #if !SCREENSHOTS
+@MainActor final class RelayDelegate: NSObject, NSApplicationDelegate {
+    let receive = Channel(mic:false)
+    let send = Channel(mic:true)
+    let tray = Tray()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        tray.configure(receive,send)
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard tray.window != nil else { return true }
+        tray.show()
+        return false
+    }
+    func applicationWillTerminate(_ notification: Notification) { tray.stopAll() }
+}
+
 @main struct RelayApp: App {
-    @StateObject var receive = Channel(mic:false)
-    @StateObject var send = Channel(mic:true)
-    @StateObject var tray = Tray()
+    @NSApplicationDelegateAdaptor(RelayDelegate.self) private var controller
     var body: some Scene {
-        Window("Relay",id:"main") {
-            RelayPanel(receive:receive,send:send,tray:tray)
-                .background(WindowHook(tray:tray))
-                .onAppear { tray.configure(receive,send) }
-                .onChange(of:receive.active) { _,_ in tray.refresh() }
-                .onChange(of:send.active) { _,_ in tray.refresh() }
-                .onChange(of:receive.error) { _, failed in if failed { tray.show() } }
-                .onChange(of:send.error) { _, failed in if failed { tray.show() } }
+        // A single SwiftUI Window scene can terminate the entire app as
+        // soon as the last window is ordered out. Keep the app resident.
+        WindowGroup("Relay",id:"main") {
+            RelayPanel(receive:controller.receive,send:controller.send,tray:controller.tray)
+                .background(WindowHook(tray:controller.tray))
         }.windowResizability(.contentSize).windowStyle(.hiddenTitleBar)
         .commands {
+            CommandGroup(replacing:.newItem) {}
             CommandGroup(replacing:.saveItem) {
-                Button("창 숨기기") { tray.hide() }.keyboardShortcut("w")
+                Button("창 닫기") { controller.tray.hide() }.keyboardShortcut("w")
             }
         }
     }

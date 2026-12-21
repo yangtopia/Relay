@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import Speech
+import NaturalLanguage
 
 // The capture queue appends mono PCM; the language worker reads the end of
 // the corresponding speech range. Keep a few seconds only, never an audio file.
@@ -190,6 +191,147 @@ struct Heard {
     let final: Bool
     let language: String
     var end: Double { range.end.seconds }
+}
+
+// Keep provisional text local. A final can be displayed immediately. In
+// particular, some Japanese results extend a single range for many sentences.
+// In that case require agreement across two hypotheses and following context.
+struct SentenceGate {
+    private var previous: Heard?
+    private var agreedStart = ""
+    private var committed = ""
+    private var through: CMTime?
+    private var lastFinal: CMTime?
+
+    mutating func accept(_ input: Heard) -> [Heard] {
+        if let lastFinal, input.range.end <= lastFinal { return [] }
+        var output: [Heard] = []
+        if let old = previous, old.language != input.language || old.range.start != input.range.start {
+            // A non-overlapping turn, or a switch to a different recognizer,
+            // can arrive without a final for the preceding speech.
+            if input.range.start >= old.range.end || input.language != old.language && input.end > old.end,
+               let rest = remainder(old) {
+                output.append(rest)
+            }
+            reset()
+        }
+        if input.final {
+            var final = input
+            if committed.isEmpty { final.text = reconcileOpening(input.text) }
+            if let rest = remainder(final) { output.append(rest) }
+            lastFinal = input.range.end
+            reset()
+            return output
+        }
+        agreedStart = previous?.text.commonPrefix(with:input.text,options:.caseInsensitive) ?? ""
+        defer { previous = input }
+        guard let old = previous, let before = remainder(old), let current = remainder(input),
+              let end = Self.boundary(in:current, agreeingWith:before) else { return output }
+        let part = String(current.text[..<end]).trimmingCharacters(in:.whitespacesAndNewlines)
+        // Partial speech results have only a whole-range timestamp. Estimate
+        // the cut inside that range rather than assigning a later face to it.
+        let fraction = Double(part.count) / Double(current.text.count)
+        let time = CMTimeMinimum(old.range.end,current.range.start + CMTimeMultiplyByFloat64(current.range.duration,multiplier:fraction))
+        guard time > current.range.start else { return output }
+        committed += Self.key(part)
+        through = time
+        output.append(Heard(text:part,range:CMTimeRange(start:current.range.start,end:time),final:true,language:input.language))
+        return output
+    }
+
+    private mutating func reset() {
+        through = nil
+        committed = ""
+        agreedStart = ""
+        previous = nil
+    }
+
+    private static func key(_ text:String) -> String {
+        text.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    // At language switches Speech can replace a stable opening with stray
+    // punctuation (e.g. "Hello, the weather" becomes "..., the weather").
+    // Rejoin only at a matching phrase. A normal final always takes priority.
+    private func reconcileOpening(_ final:String) -> String {
+        guard let old = previous?.text, let first = final.first, ".,…".contains(first),
+              agreedStart.count >= 4 else { return final }
+        for i in final.indices.dropFirst().prefix(11) where final[i].isLetter &&
+            final[final.index(before:i)].isWhitespace {
+            let tail = final[i...]
+            let anchor = String(tail.prefix(10))
+            guard anchor.count == 10, let match = old.range(of:anchor,options:.caseInsensitive) else { continue }
+            let opening = old[..<match.lowerBound].trimmingCharacters(in:.whitespacesAndNewlines)
+            if opening.isEmpty && agreedStart.count >= 10 { return String(tail) }
+            if let last = opening.last, ",.!?".contains(last), agreedStart.hasPrefix(opening) {
+                return opening + " " + tail
+            }
+        }
+        return final
+    }
+
+    private func remainder(_ value:Heard) -> Heard? {
+        let start = through ?? value.range.start
+        guard value.range.end > start else { return nil }
+        var text = value.text[...]
+        if !committed.isEmpty {
+            // Punctuation, casing and spacing often change at finalization.
+            // Re-anchor on the last words if an earlier word was revised.
+            let normalized = Self.key(value.text)
+            var skip = committed.count
+            if !normalized.hasPrefix(committed) {
+                let anchor = String(committed.suffix(8))
+                if let match = normalized.prefix(skip + 12).range(of:anchor,options:.backwards) {
+                    skip = normalized.distance(from:normalized.startIndex,to:match.upperBound)
+                } else if !value.final { return nil }
+            }
+            while let c = text.first, skip > 0 {
+                if c.isNumber || c.isLetter { skip -= 1 }
+                text = text.dropFirst()
+            }
+            text = text.drop { $0.isWhitespace || ".,!?;:。！？、，".contains($0) }
+        }
+        guard text.contains(where:{ $0.isLetter || $0.isNumber }) else { return nil }
+        return Heard(text:String(text),range:CMTimeRange(start:start,end:value.range.end),final:true,language:value.language)
+    }
+
+    private static func boundary(in current:Heard, agreeingWith previous:Heard) -> String.Index? {
+        let text = current.text
+        let common = text.commonPrefix(with:previous.text,options:.caseInsensitive)
+        guard !common.isEmpty else { return nil }
+        let tokenizer = NLTokenizer(unit:.sentence)
+        tokenizer.setLanguage(NLLanguage(rawValue:String(current.language.prefix(2))))
+        tokenizer.string = text
+        // Never commit a lone trailing period. It may become a comma in
+        // the next hypothesis. Use sentence boundaries, not decimal points.
+        for span in tokenizer.tokens(for:text.startIndex..<text.endIndex).dropLast().reversed() {
+            let part = text[..<span.upperBound].trimmingCharacters(in:.whitespacesAndNewlines)
+            if common.count >= part.count, let last = part.last, ".!?。！？".contains(last),
+               text[span.upperBound...].contains(where:{ $0.isLetter || $0.isNumber }) {
+                return span.upperBound
+            }
+        }
+        // A late comma often arrives just before the full sentence. Give
+        // Speech another update to finish it before splitting a long turn.
+        guard previous.range.duration.seconds >= 5, current.range.duration.seconds >= 6.5,
+              common.count >= 14, let last = text.last, !".!?。！？".contains(last) else { return nil }
+        // Prefer a stable clause, keeping at least two words of lookahead
+        // for long, unpunctuated speech. Never split a word or a number.
+        let words = NLTokenizer(unit:.word)
+        words.setLanguage(NLLanguage(rawValue:String(current.language.prefix(2))))
+        words.string = text
+        let tokens = words.tokens(for:text.startIndex..<text.endIndex)
+        guard tokens.count >= 6 else { return nil }
+        var fallback: String.Index?
+        for i in 3..<(tokens.count-2) {
+            let end = tokens[i].upperBound
+            guard text.distance(from:text.startIndex,to:end) < common.count else { break }
+            fallback = end
+            let gap = text[end..<tokens[i+1].lowerBound]
+            if gap.contains(where:{ ",;:、，；：".contains($0) }) { return end }
+        }
+        return current.range.duration.seconds >= 9 ? fallback : nil
+    }
 }
 
 // Anchor expiry to the original audio timestamps, even when synthesis is busy.

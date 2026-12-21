@@ -7,10 +7,25 @@ import AVFoundation
 @MainActor final class Channel: ObservableObject {
     let mic: Bool
     let overlay = Subtitle()
-    @Published var config: TranslationSession.Configuration?
+    // Only the language-pack consent UI belongs to the window. The running
+    // translators and capture streams are owned by this channel.
+    struct Download: Identifiable {
+        let id = UUID()
+        let config: TranslationSession.Configuration
+    }
+    @Published private(set) var download: Download?
+    @Published private(set) var active = false
     @Published var status = "대기 중"
     @Published var original = ""
     @Published var translated = ""
+    @Published var sentenceFirst = UserDefaults.standard.object(forKey:"sentenceFirst") as? Bool ?? true {
+        didSet {
+            guard !mic, oldValue != sentenceFirst else { return }
+            UserDefaults.standard.set(sentenceFirst,forKey:"sentenceFirst")
+            setCaptionPauses?(sentenceFirst)
+        }
+    }
+    private var setCaptionPauses: ((Bool) -> Void)?
     @Published var showPrevious = UserDefaults.standard.object(forKey:"showPreviousSentence") as? Bool ?? true {
         didSet {
             guard !mic, oldValue != showPrevious else { return }
@@ -37,13 +52,11 @@ import AVFoundation
     @Published var detected = ""
     @Published private(set) var speakerNumber: Int?
     var automatic: Bool { !mic && language == "auto" }
-    private var preparingJapanese = false
     @Published var error = false
     private var worker: Task<Void,Never>?
     private(set) var generation = UUID()
     private var capture: Capture?
     private var voice: Voice?
-    var active: Bool { config != nil }
     init(mic: Bool) {
         self.mic = mic
         let settings = UserDefaults.standard
@@ -94,16 +107,19 @@ import AVFoundation
         error = false
         detected = ""
         speakerNumber = nil
-        preparingJapanese = false
         original = ""
         translated = ""
         if mic && Devices.loop == nil { fail(Problem("BlackHole 2ch를 설치한 뒤 다시 시작하세요.")); return }
         status = "번역 언어 준비 중…"
         canChangeMode = false
-        config = .init(source: locale.language, target: .init(identifier: mic ? target : "ko"))
+        active = true
+        startWorker()
     }
     func stop() {
         generation = UUID()
+        setCaptionPauses = nil
+        active = false
+        download = nil
         worker?.cancel()
         worker = nil
         capture?.stop()
@@ -114,7 +130,6 @@ import AVFoundation
         voice = nil
         overlay.hide()
         speakerNumber = nil
-        config = nil
         status = "대기 중"
     }
     func fail(_ e: Error) {
@@ -126,37 +141,52 @@ import AVFoundation
             status = e.localizedDescription
         }
     }
-    func run(_ session: TranslationSession) async {
+    func prepare(_ request: Download, session: TranslationSession) async {
+        guard download?.id == request.id else { return }
+        do {
+            try await session.prepareTranslation()
+            guard active, download?.id == request.id else { return }
+            download = nil
+            startWorker()
+        } catch {
+            if download?.id == request.id { fail(error) }
+        }
+    }
+
+    private func startWorker() {
         guard active, worker == nil else { return }
         let token = generation
-        let job = Task { @MainActor [self] in
+        let source = locale.language
+        let destination = Locale.Language(identifier: mic ? target : "ko")
+        worker = Task { @MainActor [self] in
             do {
+                let japanese = Locale.Language(identifier:"ja")
+                for language in automatic ? [source, japanese] : [source] {
+                    let state = await LanguageAvailability().status(from:language,to:destination)
+                    try Task.checkCancellation()
+                    if state == .unsupported { throw Problem("지원되지 않는 번역 언어입니다.") }
+                    if state != .installed {
+                        status = "번역 언어팩 설치 필요"
+                        worker = nil
+                        download = Download(config:.init(source:language,target:destination))
+                        return
+                    }
+                }
+                let primary = TranslationSession(installedSource:source,target:destination)
+                let secondary = automatic ? TranslationSession(installedSource:japanese,target:destination) : nil
                 if mic && target == "en" && UserDefaults.standard.integer(forKey:"englishVoice") != EnglishVoice.samantha.rawValue {
                     try await Kokoro.shared.prepare()
                     try Task.checkCancellation()
                 }
-                try await session.prepareTranslation()
+                try await primary.prepareTranslation()
+                try await secondary?.prepareTranslation()
                 try Task.checkCancellation()
                 if mic {
                     // Pay the first translation's model setup cost before capture.
                     status = "통역 준비 중…"
-                    _ = try? await session.translate("안녕하세요.")
+                    _ = try? await primary.translate("안녕하세요.")
                     try Task.checkCancellation()
                 }
-                let korean = Locale.Language(identifier:"ko")
-                let japanese = Locale.Language(identifier:"ja")
-                if automatic && !preparingJapanese {
-                    let availability = await LanguageAvailability().status(from:japanese,to:korean)
-                    try Task.checkCancellation()
-                    if availability != .installed {
-                        preparingJapanese = true
-                        worker = nil
-                        config = .init(source:japanese,target:korean)
-                        return
-                    }
-                }
-                let primary = preparingJapanese ? TranslationSession(installedSource:.init(identifier:"en"),target:korean) : session
-                let secondary = automatic ? (preparingJapanese ? session : TranslationSession(installedSource:japanese,target:korean)) : nil
                 status = "음성 인식 준비 중…"
                 guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else { throw Problem("지원되지 않는 인식 언어입니다.") }
                 var preset = mic ? SpeechTranscriber.Preset.transcription : .progressiveTranscription
@@ -204,7 +234,12 @@ import AVFoundation
                 if let other { batches.listen(other,language:"ja") }
                 try await alternate?.start(inputSequence:feed.alternate.stream)
                 try await analyzer.start(inputSequence: feed.pipe.stream)
-                if mic { try await feed.startMicrophone(analyzer,replies:batches.replies) }
+                if mic {
+                    try await feed.startMicrophone(analyzer,replies:batches.replies)
+                } else {
+                    setCaptionPauses = { enabled in feed.captionPauses(analyzer,alternate,enabled:enabled) }
+                    setCaptionPauses?(sentenceFirst)
+                }
                 try Task.checkCancellation()
                 let input = Capture()
                 let speaker = Voice()
@@ -219,6 +254,7 @@ import AVFoundation
                 canChangeMode = true
                 status = listeningStatus
                 var router = LanguageRouter()
+                var sentences = SentenceGate()
                 var tail = JapaneseTail()
                 var sequence = CaptionSequence()
                 var spoken = RecentPhrases()
@@ -232,11 +268,14 @@ import AVFoundation
                         let hint = try await detector.detect(window.window(at:end))
                         values = router.route(batch,hint:hint)
                     } else { values = batch }
-                    for result in values {
+                    let waitForSentence = !mic && sentenceFirst
+                    if !waitForSentence { sentences = SentenceGate() }
+                    let ready = waitForSentence ? values.flatMap { sentences.accept($0) } : values
+                    for result in ready {
                         try Task.checkCancellation()
                         let sameLanguage = result.language == lastLanguage
                         if !sameLanguage { sequence = CaptionSequence(); tail = JapaneseTail() }
-                        let japaneseInput = !mic && (result.language == "ja" || result.language == "ja_JP")
+                        let japaneseInput = !mic && !waitForSentence && (result.language == "ja" || result.language == "ja_JP")
                         let excerpt = japaneseInput ? tail.crop(result.text) : (text:result.text,rolled:false)
                         let line = excerpt.text
                         if excerpt.rolled { sequence = CaptionSequence() }
@@ -258,6 +297,7 @@ import AVFoundation
                             output = try await translator.translate(line).targetText
                         }
                         try Task.checkCancellation()
+                        if !mic && waitForSentence != sentenceFirst { break }
                         lastLanguage = result.language
                         lastInput = line
                         lastOutput = output
@@ -282,7 +322,5 @@ import AVFoundation
                 if generation == token { fail(error) }
             }
         }
-        worker = job
-        await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
     }
 }

@@ -6,6 +6,8 @@ import Speech
 // finalize the audio already received. Only its final text goes to the mic.
 struct MicPause {
     static let pauseLength = 0.46
+    private let threshold: Double
+    init(threshold: Double = MicPause.pauseLength) { self.threshold = threshold }
     private(set) var quiet = 0.0
     private var speech = 0.0
     private var floor: Float = 0.001
@@ -23,7 +25,7 @@ struct MicPause {
             return false
         }
         quiet += duration
-        guard quiet >= Self.pauseLength else { return false }
+        guard quiet >= threshold else { return false }
         let finalize = speech >= 0.10
         speech = 0
         return finalize

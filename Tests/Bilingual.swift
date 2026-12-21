@@ -4,6 +4,7 @@ import Translation
 
 @main struct Bilingual {
     @MainActor static func main() async throws {
+        let sentenceFirst = CommandLine.arguments.contains("--sentence")
         var preset = SpeechTranscriber.Preset.progressiveTranscription
         preset.reportingOptions.insert(.fastResults)
         let en = SpeechTranscriber(locale:.init(identifier:"en_US"),preset:preset)
@@ -24,9 +25,11 @@ import Translation
         let english = SpeechAnalyzer(modules:[en]), japanese = SpeechAnalyzer(modules:[ja])
         try await english.start(inputSequence:feed.pipe.stream)
         try await japanese.start(inputSequence:feed.alternate.stream)
+        feed.captionPauses(english,japanese,enabled:sentenceFirst)
         let start = Date()
         let reader = Task {
             var router = LanguageRouter()
+            var sentences = SentenceGate()
             var tail = JapaneseTail()
             var outputs: [String] = []
             var languages: [String] = []
@@ -35,23 +38,27 @@ import Translation
             for try await batch in batches.stream.stream {
                 let end = batch.map(\.end).max()!
                 let hint = try await detector.detect(window.window(at:end))
-                for item in router.route(batch,hint:hint) {
+                let values = router.route(batch,hint:hint)
+                let ready = sentenceFirst ? values.flatMap { sentences.accept($0) } : values
+                for item in ready {
                     if languages.last != item.language { languages.append(item.language) }
                     let speaker = await voices.identify(window:window,range:item.range,final:item.final,face:nil)
-                    let source = item.language == "ja" ? tail.crop(item.text).text : item.text
+                    let source = !sentenceFirst && item.language == "ja" ? tail.crop(item.text).text : item.text
+                    if sentenceFirst { precondition(item.final) }
                     let output = try await (item.language == "ja" ? jaSession : enSession).translate(source)
                     outputs.append(output.targetText)
                     print(String(format:"%.2f",Date().timeIntervalSince(start)), item.language,speaker ?? 0,source,output.targetText)
                 }
             }
             precondition(outputs.contains { $0.contains("회의") } && outputs.contains { $0.contains("날씨") })
+            print("Captions",outputs.count)
             return languages
         }
         let file = try AVAudioFile(forReading:URL(fileURLWithPath:"build/mixed.wav"))
         while file.framePosition < file.length {
             let pcm = AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:1600)!
             try file.read(into:pcm)
-            feed.push(pcm)
+            feed.queue.sync { feed.push(pcm) }
             try await Task.sleep(for:.milliseconds(100))
         }
         feed.pipe.continuation.finish()
