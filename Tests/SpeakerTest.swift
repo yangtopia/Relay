@@ -92,7 +92,13 @@ import CoreVideo
         session.displayID = NSScreen.main!.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32
         session.show("화자 감지 테스트",revision:false,end:0)
         precondition(overlay.showingBalloon && live.balloon?.tail == nil)
-        precondition(live.balloon!.body.midX == live.bounds.midX && live.balloon!.body.midY < live.bounds.midY)
+        func checkCenter() {
+            let rect = panel.convertToScreen(live.convert(live.balloon!.body,to:nil))
+            let screen = panel.screen!.frame
+            precondition(abs(rect.midX-screen.midX) <= 0.5 && abs(rect.midY-screen.midY) <= 0.5)
+            precondition(live.balloon?.tail == nil)
+        }
+        checkCenter()
         for i in 0..<3 {
             session.observe([Mouth(rect:left,gap:i == 1 ? 0.2 : 0.02)],at:Double(i)/15,audible:true)
         }
@@ -140,12 +146,15 @@ import CoreVideo
         session.observe([Mouth(rect:left,gap:0.2)],at:4.6,audible:true)
         precondition(live.balloon == nil && panel.isVisible && !live.box.isEmpty)
         overlay.setBubbles(true)
-        precondition(live.balloon?.body.midX == live.bounds.midX)
+        checkCenter()
         overlay.show("직전 문장입니다. 말풍선 미리보기",preview:true)
         precondition(overlay.showingBalloon && live.balloon?.tail == nil && !live.priorBox.isEmpty)
         overlay.setFontSize(18)
+        checkCenter()
         let small = live.balloon!.body
         overlay.setFontSize(42)
+        checkCenter()
+        print("PASS: centered on the display before tracking, including two lines at 18 and 42 pt")
         precondition(live.balloon!.body.height > small.height && live.balloon!.body.width > small.width)
         precondition(live.history.previous == "직전 문장입니다." && live.history.current == "말풍선 미리보기")
         overlay.hide()

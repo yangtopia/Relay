@@ -21,7 +21,7 @@ struct Balloon: Equatable {
     static func pinned(size: CGSize, center: CGPoint?, bounds: CGRect) -> Balloon {
         let area = bounds.insetBy(dx:10,dy:10)
         let width = min(size.width,area.width), height = min(size.height,area.height)
-        let point = center ?? CGPoint(x:area.midX,y:area.minY + area.height * 0.16)
+        let point = center ?? CGPoint(x:area.midX,y:area.midY)
         let x = max(area.minX,min(point.x - width/2,area.maxX - width))
         let y = max(area.minY,min(point.y - height/2,area.maxY - height))
         return Balloon(body:CGRect(x:x,y:y,width:width,height:height),tail:nil)
@@ -91,6 +91,7 @@ struct Balloon: Equatable {
 // or resizes the window, even when a new line wraps.
 @MainActor final class CaptionView: NSView {
     private(set) var balloon: Balloon?
+    var screenCenter: CGPoint?
     private(set) var bubbles = false
     private var showPrevious = true
     // A quick handoff can leave one sentence beside the previous speaker.
@@ -198,7 +199,7 @@ struct Balloon: Equatable {
                 lastCenter = CGPoint(x:placed.body.midX,y:placed.body.midY)
                 lastSide = placed.tail?.side
             } else {
-                balloon = Balloon.pinned(size:balloonSize,center:lastCenter,bounds:bounds)
+                balloon = Balloon.pinned(size:balloonSize,center:lastCenter ?? screenCenter,bounds:bounds)
             }
         } else { balloon = nil }
         if let fading, let balloon, fading.balloon.dirty.intersects(balloon.dirty) ||
@@ -508,6 +509,10 @@ struct Balloon: Equatable {
         let frame = NSRect(x:floor(rect.midX - width/2), y:rect.minY + 60,
                            width:width, height:max(1,rect.height - 80))
         if panel.frame != frame { panel.setFrame(frame,display:false,animate:false) }
+        // The overlay leaves unequal margins for the Dock and menu bar.
+        // Center the untracked balloon on the actual display.
+        let center = CGPoint(x:screen.frame.midX,y:screen.frame.midY)
+        view.screenCenter = view.convert(panel.convertPoint(fromScreen:center),from:nil)
         setOpacity(UserDefaults.standard.object(forKey:"captionOpacity") as? Double ?? CaptionView.defaultOpacity)
         let oldText = view.history.current
         view.update(text,size:savedFontSize, revision:revision && panel.isVisible, preview:preview, newSpeaker:newSpeaker && view.bubbles)

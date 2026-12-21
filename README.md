@@ -4,7 +4,7 @@
 
 마이크를 선택할 수 있는 통화 앱에서는 **내가 한국어로 말하면 상대방이 영어 또는 일본어로 듣습니다.** 두 기능은 따로 켜고 끌 수 있습니다.
 
-**[Mac용 Relay 0.5.8 다운로드](https://github.com/yangtopia/Relay/releases/download/v0.5.8/Relay-0.5.8-arm64.zip)**　·　[최신 버전](https://github.com/yangtopia/Relay/releases/latest)　·　[Google Meet 설정](#google-meet-설정)　·　[문제 해결](docs/support.md)
+**[Mac용 Relay 0.5.9 다운로드](https://github.com/yangtopia/Relay/releases/download/v0.5.9/Relay-0.5.9-arm64.zip)**　·　[최신 버전](https://github.com/yangtopia/Relay/releases/latest)　·　[Google Meet 설정](#google-meet-설정)　·　[문제 해결](docs/support.md)
 
 **Apple Silicon · macOS 26 이상 · 무료 · 한국어 UI**
 
@@ -44,7 +44,7 @@ Relay는 macOS가 캡처할 수 있는 시스템 소리를 번역해 화면 위�
 두 설정 모두 아래 표시 방식에 적용됩니다. 마이크 통역의 송신 시점은 그대로입니다.
 
 - **하단 자막**은 화면 아래에 고정됩니다. 문장 길이에 따라 폭을 맞추고 수정된 부분을 잠시 강조합니다.
-- **말풍선**은 화면 속 얼굴과 입 움직임, 음성 특징을 비교해 말하는 사람 옆에 표시됩니다. 얼굴을 잠시 놓치면 마지막 위치를 유지합니다. 화자가 바뀌면 문장 기록도 구분합니다.
+- **말풍선**은 화면 속 얼굴과 입 움직임, 음성 특징을 비교해 말하는 사람 옆에 표시됩니다. 화자를 찾기 전에는 화면 정중앙에 표시합니다. 추적하던 얼굴을 잠시 놓치면 마지막 위치를 유지합니다. 화자가 바뀌면 문장 기록도 구분합니다.
 - 글자 크기, 배경 불투명도와 이전 문장 표시 여부를 조절할 수 있습니다.
 
 ![다크 모드의 말풍선 표시와 일본어 송신 설정. 두 화자의 자막이 전환되는 예시](docs/screenshots/speech.jpg)
