@@ -38,6 +38,9 @@ def verify(path):
     check(total("turnChecks") > 0 and total("earlyEnds") > 0,"no endpoint predictions")
     check(mean(float(r["frozen_ms"]) for r in rows[70:]) <
           mean(float(r["original_ms"]) for r in rows[70:]),"frozen clock regressed")
+    if "frames" in rows[0]:
+        check(total("frames")==4000 and total("faceFrames")>0 and total("speakerFrames")>0,"vision unavailable")
+        check(total("voiceChecks")>0,"speaker embedding unavailable")
     print("PASS 100 unique reference clips, ordered updates, source alignment and frozen timing")
     for k in ["captions","korean","gaps","edits","asr_edits","turnChecks","earlyEnds","boundaries",
               "frames","faceFrames","multiFrames","speakerFrames","voiceChecks","voiceMatches"]:

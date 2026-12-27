@@ -239,6 +239,43 @@ import CoreVideo
         precondition(tracker.speaker(ending:4.9,at:5) == nil)
         tracker.observe([],at:5.6,audible:true)
         precondition(tracker.visible(at:5.6).isEmpty)
+        // Both people move. The listener has the larger motion while the
+        // smaller one is synchronized with speech, one video sample ahead.
+        var sync = SpeakerTracker()
+        let levels = [0.15,0.96,0.21,0.56,0.81,0.32,0.08,0.87,0.98,0.02,0.78,0.25,0.65,0.99]
+        for (i,v) in levels.enumerated() {
+            let a = Mouth(rect:left,gap:0.02+v*0.14)
+            let b = Mouth(rect:right,gap:i.isMultiple(of:2) ? 0.01 : 0.33)
+            sync.observe([a,b],at:Double(i)/15,audible:true,level:levels[max(0,i-1)]*0.2)
+        }
+        precondition(sync.speaker(ending:13/15.0,at:13/15.0)?.rect == sync.visible(at:13/15.0)[0].rect)
+        var tie = SpeakerTracker()
+        for (i,v) in levels.enumerated() {
+            tie.observe([Mouth(rect:left,gap:v*0.2),Mouth(rect:right,gap:v*0.2)],
+                        at:Double(i)/15,audible:true,level:v*0.2)
+        }
+        precondition(tie.speaker(ending:13/15.0,at:13/15.0) == nil)
+        print("PASS: sound envelope beats a larger unrelated mouth, synchronized tie unassigned")
+
+        let group = CaptionView(frame:CGRect(x:0,y:0,width:1500,height:800))
+        group.setBubbles(true)
+        let groupFaces = [CGRect(x:260,y:240,width:90,height:110),
+                          CGRect(x:740,y:240,width:90,height:110),
+                          CGRect(x:1130,y:240,width:90,height:110)]
+        for i in 0...2 {
+            group.update("발표자 \(i+1)",size:22,revision:false,newSpeaker:i>0)
+            group.follow(groupFaces[i])
+            if i>0 { group.keepSpeaker("발표자 \(i)",face:groupFaces[i-1],id:i) }
+        }
+        precondition(group.recentBalloons.count==2 && group.history.previous==nil)
+        precondition(!group.recentBalloons[0].dirty.intersects(group.recentBalloons[1].dirty))
+        precondition(!group.recentBalloons.contains(where: { $0.dirty.intersects(group.balloon!.dirty) }))
+        group.retainSpeakers([1,3])
+        precondition(group.recentBalloons.count==1)
+        group.selectSpeaker(1)
+        precondition(group.recentBalloons.isEmpty)
+        group.reset()
+        print("PASS: three independent balloons, no collisions, per-face removal and return")
         let gap = Mouth.opening([.init(x:0,y:0),.init(x:20,y:0),.init(x:10,y:2),.init(x:10,y:-2)])
         precondition(gap == 0.2)
         let view = CaptionView(frame:CGRect(x:0,y:0,width:1000,height:600))

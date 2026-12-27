@@ -109,7 +109,7 @@ def assess(m, wav, before, n, exe, pace):
                   original_ms=previous["mae_ms"],unseen_ms=current["mae_ms"],
                   before_loss=current["loss"],after_loss=after["loss"],fit_ms=after["mae_ms"],
                   adjusted=FEATURES[change],before=before,after=next_weights)
-    for key in ["turnChecks","earlyEnds","boundaries"]:
+    for key in ["turnChecks","earlyEnds","boundaries","frames","faceFrames","multiFrames","speakerFrames","voiceChecks","voiceMatches"]:
         report[key] = stats[key]
     for key in ["cues","clock"]:
         pts = stats[key]

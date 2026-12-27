@@ -87,8 +87,8 @@ import AVFoundation
         session.displayID = capture?.displayID
         speakers = session
         let faces = FaceFeed()
-        faces.callback = { [weak session] mouths, time, audible in
-            session?.observe(mouths,at:time,audible:audible)
+        faces.callback = { [weak session] mouths, time, audible, level in
+            session?.observe(mouths,at:time,audible:audible,level:level)
         }
         return faces
     }

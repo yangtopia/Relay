@@ -80,7 +80,7 @@ def export(folder, dest):
                "edits","caption_vs_asr","cues","clock","original_ms","unseen_ms",
                "cues_original_ms","cues_unseen_ms","clock_original_ms","clock_unseen_ms",
                "before_loss","after_loss","fit_ms","adjusted","before","after",
-               "frozen_ms","cues_frozen_ms","clock_frozen_ms","finished","pcm_sha256","turnChecks","earlyEnds","boundaries"]
+               "frozen_ms","cues_frozen_ms","clock_frozen_ms","finished","pcm_sha256","turnChecks","earlyEnds","boundaries","frames","faceFrames","multiFrames","speakerFrames","voiceChecks","voiceMatches"]
     with dest.open("w",newline="",encoding="utf-8") as out:
         writer = csv.DictWriter(out,fieldnames=columns,lineterminator="\n")
         writer.writeheader()

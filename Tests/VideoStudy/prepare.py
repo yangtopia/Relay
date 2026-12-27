@@ -32,7 +32,7 @@ def read(url):
         return resp.read(2500000).decode("utf8",errors="replace")
 
 
-def load(row, folder):
+def publisher(row):
     video, page = row["video"], row["page"]
     html = read(page)
     if not re.fullmatch(r"[a-zA-Z0-9_-]{11}",video) or "/embed/"+video not in html:
@@ -41,6 +41,12 @@ def load(row, folder):
     source = urljoin(page, source).replace("http://","https://").replace("https://www.archive.org/","https://archive.org/")
     if urlparse(source).scheme != "https" or urlparse(source).hostname not in {"archive.org","ocw.mit.edu"}:
         raise ValueError("Unrecognized publisher download link")
+    return page,html,source
+
+
+def load(row, folder):
+    video = row["video"]
+    page,html,source = publisher(row)
     vtt = urljoin(page,unescape(re.search(r'<track[^>]*?src="([^"]+\.vtt)"',html)[1]))
     t, length = float(row["start"]),float(row["seconds"])
     if t < 0 or not 16 <= length <= 27:
@@ -63,6 +69,29 @@ def load(row, folder):
     return dict(id=video,course=row["course"],page=page,t=t,duration=length,cues=ref,hash=digest)
 
 
+def visual(row,folder):
+    # Match the four seconds at offset six to the corresponding PCM.
+    dest = folder/"video"
+    dest.mkdir(exist_ok=True)
+    target = dest/(row["video"]+".mp4")
+    if target.exists():
+        return
+    _,_,url = publisher(row)
+    tmp = target.with_suffix(".partial.mp4")
+    subprocess.run([
+        "ffmpeg","-nostdin","-hide_banner","-loglevel","error","-y","-threads","1",
+        "-rw_timeout","20000000","-ss",str(round(float(row["start"])+5,3)),"-i",url,
+        "-an","-sn","-map_metadata","-1","-vf",
+        "fps=10,trim=start=1,setpts=PTS-STARTPTS,scale=848:480:force_original_aspect_ratio=decrease,pad=848:480:(ow-iw)/2:(oh-ih)/2",
+        "-frames:v","40","-threads","1","-vcodec","libx264","-crf","17","-pix_fmt","yuv420p",
+        str(tmp)],check=True,timeout=100)
+    count = subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0",
+        "-show_entries","stream=nb_frames","-of","csv=p=0",str(tmp)])
+    if int(count) != 40:
+        raise ValueError("Expected 40 frames")
+    tmp.replace(target)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("folder",type=Path)
@@ -81,6 +110,8 @@ def main():
     if done > args.count or done > len(entries):
         raise ValueError("Cannot truncate an existing study. Use a larger count or a fresh folder.")
     for i, row in enumerate(rows[:args.count]):
+        if i >= done:
+            visual(row,args.folder)
         if i < len(entries):
             entry = entries[i]
             if (entry["id"],entry["page"],entry["t"],entry["duration"]) != (

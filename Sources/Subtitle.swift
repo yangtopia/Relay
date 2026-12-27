@@ -94,42 +94,61 @@ struct Balloon: Equatable {
     var screenCenter: CGPoint?
     private(set) var bubbles = false
     private var showPrevious = true
-    // A quick handoff can leave one sentence beside the previous speaker.
-    // It has its own geometry and lifetime, independent of the new history.
-    private var fading: (balloon:Balloon, line:NSAttributedString)?
-    private var retirement: Task<Void,Never>?
-    private var previousAlpha: CGFloat = 0
-    var fadingBalloon: Balloon? { fading?.balloon }
-
-    func clearFadingSpeaker() {
-        retirement?.cancel()
-        retirement = nil
-        if let fading { setNeedsDisplay(fading.balloon.dirty) }
-        fading = nil
+    // The current speaker owns the live text. Two other visible tracks can
+    // finish fading independently without inheriting another track’s words.
+    private struct Retired {
+        let id:Int
+        let balloon:Balloon
+        let line:NSAttributedString
+        var alpha:CGFloat = 0.62
+        var timer:Task<Void,Never>?
     }
-    func keepSpeaker(_ text:String, face:CGRect) {
+    private var retired: [Retired] = []
+    var fadingBalloon: Balloon? { retired.last?.balloon }
+    var recentBalloons:[Balloon] { retired.map(\.balloon) }
+
+    private func removeSpeaker(_ id:Int) {
+        guard let i = retired.firstIndex(where: { $0.id == id }) else { return }
+        let old = retired.remove(at:i)
+        old.timer?.cancel()
+        setNeedsDisplay(old.balloon.dirty)
+    }
+    func clearFadingSpeaker() {
+        for item in retired { removeSpeaker(item.id) }
+    }
+    func retainSpeakers(_ visible:Set<Int>) {
+        for item in retired where !visible.contains(item.id) { removeSpeaker(item.id) }
+    }
+    func selectSpeaker(_ id:Int?) {
+        if let id { removeSpeaker(id) }
+    }
+    func keepSpeaker(_ text:String, face:CGRect, id:Int = 0) {
         guard bubbles, showPrevious, !text.isEmpty, let balloon, let lastFace else { return }
+        removeSpeaker(id)
         let (previous,rect) = layout(text,available:min(340,bounds.width*0.42),bottom:bounds.height)
         let options: [Balloon.Side] = face.midX < lastFace.midX ? [.left,.right] : [.right,.left]
         for side in options {
             guard let old = Balloon.place(size:rect.size,face:face,bounds:bounds,preferred:side),
-                  !old.dirty.intersects(balloon.dirty), !old.dirty.intersects(lastFace) else { continue }
-            fading = (old,previous)
-            previousAlpha = 0.62
+                  !old.dirty.intersects(balloon.dirty), !old.dirty.intersects(lastFace),
+                  !retired.contains(where:{ $0.balloon.dirty.intersects(old.dirty) }) else { continue }
+            if retired.count >= 2 { removeSpeaker(retired[0].id) }
+            var item = Retired(id:id,balloon:old,line:previous)
             setNeedsDisplay(old.dirty)
-            retirement = Task { [weak self] in
+            item.timer = Task { [weak self] in
                 do {
                     try await Task.sleep(for:.milliseconds(1200))
                     if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                         for i in 1...10 {
                             try await Task.sleep(for:.milliseconds(30))
-                            self?.previousAlpha = 0.62*(1-CGFloat(i)/10)
-                            self?.setNeedsDisplay(old.dirty)
+                            guard let self, let index = self.retired.firstIndex(where:{ $0.id == id }) else { return }
+                            self.retired[index].alpha = 0.62*(1-CGFloat(i)/10)
+                            self.setNeedsDisplay(old.dirty)
                         }
                     }
-                    self?.clearFadingSpeaker()
+                    self?.removeSpeaker(id)
                 } catch { return }
             }
+            retired.append(item)
             break
         }
     }
@@ -202,9 +221,11 @@ struct Balloon: Equatable {
                 balloon = Balloon.pinned(size:balloonSize,center:lastCenter ?? screenCenter,bounds:bounds)
             }
         } else { balloon = nil }
-        if let fading, let balloon, fading.balloon.dirty.intersects(balloon.dirty) ||
-            lastFace.map({ fading.balloon.dirty.intersects($0) }) == true {
-            clearFadingSpeaker()
+        if let balloon {
+            for item in retired where item.balloon.dirty.intersects(balloon.dirty) ||
+                lastFace.map({ item.balloon.dirty.intersects($0) }) == true {
+                removeSpeaker(item.id)
+            }
         }
         if before == balloon { return }
         if let before { setNeedsDisplay(before.dirty) }
@@ -289,8 +310,8 @@ struct Balloon: Equatable {
         }
     }
 
-    func reset(keepPosition: Bool = false) {
-        clearFadingSpeaker()
+    func reset(keepPosition: Bool = false, preserveOtherSpeakers:Bool = false) {
+        if !preserveOtherSpeakers { clearFadingSpeaker() }
         if let balloon { setNeedsDisplay(balloon.dirty) }
         balloon = nil
         lastFace = nil
@@ -327,7 +348,7 @@ struct Balloon: Equatable {
     func update(_ text: String, size: CGFloat, revision: Bool, preview: Bool = false, newSpeaker: Bool = false, replacing: Int = 0) {
         // Reset the two lines and their animations in place. The panel remains
         // visible, so switching speakers does not flash or resize the window.
-        if newSpeaker { reset() }
+        if newSpeaker { reset(preserveOtherSpeakers:true) }
         else if previewing || preview { reset(keepPosition:true) }
         previewing = preview
         let old = history
@@ -442,9 +463,10 @@ struct Balloon: Equatable {
         dirtyRect.fill(using:.copy)
         guard !box.isEmpty else { return }
         if bubbles {
-            if let fading, let context = NSGraphicsContext.current?.cgContext {
+            for fading in retired {
+                guard let context = NSGraphicsContext.current?.cgContext else { break }
                 context.saveGState()
-                context.setAlpha(previousAlpha)
+                context.setAlpha(fading.alpha)
                 context.beginTransparencyLayer(auxiliaryInfo:nil)
                 fading.balloon.drawBackground(opacity:opacity)
                 fading.line.draw(with:fading.balloon.body.insetBy(dx:20,dy:13),options:[.usesLineFragmentOrigin,.usesFontLeading])
@@ -495,13 +517,15 @@ struct Balloon: Equatable {
         view.setFontSize(savedFontSize)
     }
     func clearFadingSpeaker() { view.clearFadingSpeaker() }
+    func retainSpeakers(_ visible:Set<Int>) { view.retainSpeakers(visible) }
     var showingBalloon: Bool { panel.isVisible && view.balloon != nil }
     func follow(_ face: CGRect?) {
         guard panel.isVisible else { return }
         view.follow(face.map { view.convert(panel.convertFromScreen($0),from:nil) })
     }
     func show(_ text: String, revision: Bool = false, preview: Bool = false,
-              screen target: NSScreen? = nil, face: CGRect? = nil, newSpeaker: Bool = false, outgoingFace: CGRect? = nil) {
+              screen target: NSScreen? = nil, face: CGRect? = nil, newSpeaker: Bool = false, outgoingFace: CGRect? = nil,
+              outgoingID:Int? = nil, activeID:Int? = nil) {
         guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
               let screen = target ?? NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
         let rect = screen.visibleFrame
@@ -514,11 +538,12 @@ struct Balloon: Equatable {
         let center = CGPoint(x:screen.frame.midX,y:screen.frame.midY)
         view.screenCenter = view.convert(panel.convertPoint(fromScreen:center),from:nil)
         setOpacity(UserDefaults.standard.object(forKey:"captionOpacity") as? Double ?? CaptionView.defaultOpacity)
+        view.selectSpeaker(activeID)
         let oldText = view.history.current
         view.update(text,size:savedFontSize, revision:revision && panel.isVisible, preview:preview, newSpeaker:newSpeaker && view.bubbles)
         view.follow(face.map { view.convert(panel.convertFromScreen($0),from:nil) })
         if let outgoingFace, newSpeaker {
-            view.keepSpeaker(oldText,face:view.convert(panel.convertFromScreen(outgoingFace),from:nil))
+            view.keepSpeaker(oldText,face:view.convert(panel.convertFromScreen(outgoingFace),from:nil),id:outgoingID ?? 0)
         }
         view.displayIfNeeded()
         if !panel.isVisible { panel.orderFrontRegardless() }

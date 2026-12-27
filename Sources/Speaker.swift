@@ -55,13 +55,35 @@ struct SpeakerTrack {
     var last: Double
     var gap: CGFloat
     var peaks: [(time:Double, delta:CGFloat)] = []
+    // Compare mouth opening to a compressed audio envelope over a short
+    // time window. A small lag accounts for sound arriving after the lips.
+    var samples: [(time:Double, gap:Double, level:Double)] = []
+    func synchrony(ending end:Double) -> Double? {
+        let rows = samples.filter { $0.time >= end-1.15 && $0.time <= end+0.12 }
+        guard rows.count >= 8 else { return nil }
+        var best:Double?
+        for lag in [0,1,2] {
+            var x = 0.0, y = 0.0, xx = 0.0, yy = 0.0, xy = 0.0, n = 0.0
+            for i in lag..<rows.count {
+                let a = rows[i-lag], b = rows[i]
+                guard b.time-a.time <= 0.155 else { continue }
+                n += 1; x += a.gap; y += b.level
+                xx += a.gap*a.gap; yy += b.level*b.level; xy += a.gap*b.level
+            }
+            let vx = n*xx-x*x, vy = n*yy-y*y
+            guard n >= 7, vx > n*n*0.00015, vy > n*n*0.00005 else { continue }
+            let correlation = (n*xy-x*y)/sqrt(vx*vy)
+            best = max(best ?? -1,correlation-Double(lag)*0.04)
+        }
+        return best
+    }
 }
 
 struct SpeakerTracker {
     private var tracks: [SpeakerTrack] = []
     private var serial = 0
 
-    mutating func observe(_ mouths: [Mouth], at now: Double, audible: Bool) {
+    mutating func observe(_ mouths: [Mouth], at now: Double, audible: Bool, level: Double? = nil) {
         var unused = tracks.filter { now - $0.last < 0.38 }
         var updated: [SpeakerTrack] = []
         for mouth in mouths {
@@ -82,6 +104,10 @@ struct SpeakerTracker {
                 let old = t.rect
                 t.rect = CGRect(x:old.minX*0.4+rect.minX*0.6,y:old.minY*0.4+rect.minY*0.6,
                                 width:old.width*0.4+rect.width*0.6,height:old.height*0.4+rect.height*0.6)
+                if let level, level.isFinite {
+                    t.samples.removeAll { now-$0.time > 1.5 }
+                    t.samples.append((now,Double(mouth.gap),level))
+                }
                 t.last = now
                 t.gap = mouth.gap
                 updated.append(t)
@@ -97,14 +123,27 @@ struct SpeakerTracker {
     }
     func speaker(ending end: Double, at now: Double) -> SpeakerTrack? {
         guard now-end < 1.1 else { return nil }
+        var matches: [(track:SpeakerTrack,score:Double)] = []
         var best: SpeakerTrack?
         var high: CGFloat = 0, second: CGFloat = 0
         for t in visible(at:now) {
             let changes = t.peaks.filter { $0.time >= end-0.68 && $0.time <= end+0.16 }
             guard changes.count >= 2, let recent = changes.last, now - recent.time < 0.56 else { continue }
             let score = changes.reduce(CGFloat.zero) { $0 + $1.delta }
+            if score >= 0.09, let sync = t.synchrony(ending:end) {
+                matches.append((t,sync))
+            }
             if score > high { second = high; high = score; best = t }
             else { second = max(second,score) }
+        }
+        // Require evidence from both candidates before overriding the motion
+        // winner. Decline a tie instead of guessing from face size.
+        if matches.count >= 2 {
+            matches.sort { $0.score > $1.score }
+            if matches[0].score >= 0.56 && matches[0].score-matches[1].score >= 0.22 {
+                return matches[0].track
+            }
+            if matches[1].score >= 0.54 { return nil }
         }
         return high >= 0.13 && high > second*1.55 ? best : nil
     }
@@ -120,7 +159,8 @@ final class FaceFeed: NSObject, SCStreamOutput, @unchecked Sendable {
     private var audioStart: Double?
     private var lastSound = -Double.infinity
     private var lastFrame = -Double.infinity
-    var callback: (@MainActor ([Mouth],Double,Bool) -> Void)?
+    private var energy: [(time:Double,value:Double)] = []
+    var callback: (@MainActor ([Mouth],Double,Bool,Double?) -> Void)?
 
     func audio(_ pcm: AVAudioPCMBuffer, timestamp: Double, start: Double) {
         guard timestamp.isFinite else { return }
@@ -135,6 +175,8 @@ final class FaceFeed: NSObject, SCStreamOutput, @unchecked Sendable {
         lock.lock()
         if audioStart == nil { audioStart = start }
         if level > 0.001 { lastSound = timestamp }
+        energy.removeAll { timestamp-$0.time > 0.5 }
+        energy.append((timestamp,sqrt(Double(max(0,level)))))
         lock.unlock()
     }
 
@@ -146,13 +188,14 @@ final class FaceFeed: NSObject, SCStreamOutput, @unchecked Sendable {
         lock.lock()
         let start = audioStart
         let audible = abs(stamp-lastSound) < 0.16
+        let level = energy.lazy.filter { abs(stamp-$0.time) <= 0.065 }.map(\.value).max()
         lock.unlock()
         guard let start else { gate.signal(); return }
         analysis.async { [self] in
             defer { gate.signal() }
             autoreleasepool {
                 let faces = Self.detect(pixel)
-                Task { @MainActor [weak self] in self?.callback?(faces,stamp-start,audible) }
+                Task { @MainActor [weak self] in self?.callback?(faces,stamp-start,audible,level) }
             }
         }
     }
@@ -258,7 +301,6 @@ struct BalloonAnchor {
     private var currentVoice: Int?
     private var lastCaptionEnd = -Double.infinity
     private var speakingFrames: [(time:Double,track:SpeakerTrack)] = []
-    private var fadingTrack: Int?
     private var lastSpeech = -Double.infinity
     private var canAttach = false
     private var timeout: Task<Void,Never>?
@@ -316,18 +358,16 @@ struct BalloonAnchor {
             self?.pin()
         }
     }
-    func observe(_ mouths: [Mouth], at time: Double, audible: Bool) {
+    func observe(_ mouths: [Mouth], at time: Double, audible: Bool, level:Double? = nil) {
         latest = time
         lastReceipt = ProcessInfo.processInfo.systemUptime
-        tracker.observe(mouths,at:time,audible:audible)
+        tracker.observe(mouths,at:time,audible:audible,level:level)
         let active = tracker.speaker(ending:time,at:time)
         speakingFrames.removeAll { time - $0.time > 3 }
         if let active { speakingFrames.append((time,active)) }
         guard overlay.showingBalloon else { return }
-        if let fadingTrack, !tracker.visible(at:time).contains(where:{ $0.id == fadingTrack }) {
-            overlay.clearFadingSpeaker()
-            self.fadingTrack = nil
-        }
+        let visible = tracker.visible(at:time)
+        overlay.retainSpeakers(Set(visible.map(\.id)))
         // A cut or occlusion may last much longer than a recognition update.
         // Keep looking throughout continuous speech, but don't move old text
         // onto the next speaker after a pause.
@@ -385,11 +425,11 @@ struct BalloonAnchor {
         let newFace = speaker.map(changesSpeaker) ?? false
         let changed = overlay.showingBalloon && (newVoice || newFace)
         var outgoing: CGRect?
+        let outgoingID = owner?.id
         if changed {
             if end-lastCaptionEnd <= 2, let speaker, let old = visible.first(where:{ $0.id == owner?.id }),
                old.id != speaker.id {
                 outgoing = screenFace(old.rect)
-                fadingTrack = old.id
             }
             owner = nil
             currentVoice = nil
@@ -399,7 +439,8 @@ struct BalloonAnchor {
         unassigned = speaker == nil ? text : nil
         if speaker == nil { selected = nil }
         let face = speaker.flatMap { attach($0,changed:changed) }
-        overlay.show(text,revision:revision,screen:screen,face:face,newSpeaker:changed,outgoingFace:outgoing)
+        overlay.show(text,revision:revision,screen:screen,face:face,newSpeaker:changed,outgoingFace:outgoing,
+                     outgoingID:outgoingID,activeID:speaker?.id)
         if face != nil { expireIfStalled() }
     }
 }
