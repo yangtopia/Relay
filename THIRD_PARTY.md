@@ -7,6 +7,8 @@ Relay's original Swift, C++ and build code is licensed under the [MIT License](L
 | sherpa-onnx 1.12.30 | [Source and CMake recipes](https://github.com/k2-fsa/sherpa-onnx/tree/v1.12.30) · Apache-2.0 for upstream code |
 | ONNX Runtime 1.23.2 | [Source](https://github.com/microsoft/onnxruntime/tree/v1.23.2) · MIT and bundled third-party notices |
 | Kokoro v1.0 | [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) · [model package, voices and data](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models) · Apache-2.0 model weights |
+| Silero VAD 16 kHz | [Model and source](https://github.com/snakers4/silero-vad/tree/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4) · MIT · Silero Team |
+| Smart Turn v3.2 CPU | [Weights](https://huggingface.co/pipecat-ai/smart-turn-v3/tree/f766f81d3cfdf7737ac64aad813d91bbfd56bf93) · [Source](https://github.com/pipecat-ai/smart-turn) · BSD-2-Clause · Daily |
 | Whisper tiny | [Source](https://github.com/openai/whisper/tree/v20250625) · [ONNX conversion](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) · MIT |
 | 3D-Speaker CAM++ | [3D-Speaker project](https://github.com/modelscope/3D-Speaker) · [speaker model package](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) |
 | Piper phonemizer | [Exact source archive](https://github.com/csukuangfj/piper-phonemize/archive/78a788e0b719013401572d70fef372e77bff8e43.zip) · MIT wrapper |

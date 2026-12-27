@@ -1,0 +1,7 @@
+2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f smart-turn.onnx https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx
+59892301a48e373121ff29ef512598b4e5ff7ebba1a461e05d490fb3c21b354b silero.onnx https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad/data/silero_vad_16k_op15.onnx
+71125e66180a991d65c9bdbad4aa20daaa1f7a48c7a5c0fa5f18f250ac839a02 onnxruntime_c_api.h https://raw.githubusercontent.com/microsoft/onnxruntime/v1.23.2/include/onnxruntime/core/session/onnxruntime_c_api.h
+6c4db3d1954b266c4febe413351af86cac922e3448538e7e452e51d646e56a4a onnxruntime_float16.h https://raw.githubusercontent.com/microsoft/onnxruntime/v1.23.2/include/onnxruntime/core/session/onnxruntime_float16.h
+b92778f50c36ecdf53d0344e0129a78b306afed653f81bba8a9597e3e6e9546f onnxruntime_ep_c_api.h https://raw.githubusercontent.com/microsoft/onnxruntime/v1.23.2/include/onnxruntime/core/session/onnxruntime_ep_c_api.h
+08ae3698d11d90590a0a777ad97e58172b8735fcbe27edcc8a7b94aa018e5de9 onnxruntime_cxx_api.h https://raw.githubusercontent.com/microsoft/onnxruntime/v1.23.2/include/onnxruntime/core/session/onnxruntime_cxx_api.h
+226f883503ade7299f9474018a070dc94091c1541bcc6d419599eea0c2ee578e onnxruntime_cxx_inline.h https://raw.githubusercontent.com/microsoft/onnxruntime/v1.23.2/include/onnxruntime/core/session/onnxruntime_cxx_inline.h

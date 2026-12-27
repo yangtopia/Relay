@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -eu
 cd "${0:A:h}"
-[[ -x build/VoiceKit/MacOS/Kokoro && -x build/VoiceKit/MacOS/Language && build/VoiceKit/MacOS/Language -nt Voice/Language.cpp ]] || ./voice-build.sh
+[[ -x build/VoiceKit/MacOS/Turns && build/VoiceKit/MacOS/Turns -nt Voice/Turns.cpp && -x build/VoiceKit/MacOS/Kokoro && -x build/VoiceKit/MacOS/Language && build/VoiceKit/MacOS/Language -nt Voice/Language.cpp ]] || ./voice-build.sh
 mkdir -p build
 say -v Yuna -o build/repeat1.aiff '안녕하세요. 제 목소리가 잘 들리시나요?'
 say -v Samantha -o build/repeat2.aiff 'Hello, can you hear my voice clearly?'

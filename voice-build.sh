@@ -14,3 +14,6 @@ clang++ -std=c++17 -O2 Voice/Language.cpp -Ibuild/engine/include -Lbuild/engine/
 cp build/whisper/tiny-*.int8.onnx "$root/Resources/"
 clang++ -std=c++17 -O2 Voice/SpeakerID.cpp -Ibuild/engine/include -Lbuild/engine/lib -lsherpa-onnx-c-api -Wl,-rpath,@executable_path/../Frameworks -o "$root/MacOS/SpeakerID"
 cp build/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx "$root/Resources/speaker-campplus.onnx"
+
+clang++ -std=c++17 -O3 -DACCELERATE_NEW_LAPACK -framework Accelerate -Ibuild/inference -Lbuild/engine/lib -lonnxruntime -Wl,-rpath,@executable_path/../Frameworks Voice/Turns.cpp -o "$root/MacOS/Turns"
+cp build/inference/{silero,smart-turn}.onnx "$root/Resources/"

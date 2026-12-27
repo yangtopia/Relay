@@ -4,7 +4,7 @@
 
 마이크를 선택할 수 있는 통화 앱에서는 **내가 한국어로 말하면 상대방이 영어 또는 일본어로 듣습니다.** 두 기능은 따로 켜고 끌 수 있습니다.
 
-**[Mac용 Relay 0.6.1 다운로드](https://github.com/yangtopia/Relay/releases/download/v0.6.1/Relay-0.6.1-arm64.zip)**　·　[최신 버전](https://github.com/yangtopia/Relay/releases/latest)　·　[Google Meet 설정](#google-meet-설정)　·　[문제 해결](docs/support.md)
+**[Mac용 Relay 0.7.0 다운로드](https://github.com/yangtopia/Relay/releases/download/v0.7.0/Relay-0.7.0-arm64.zip)**　·　[최신 버전](https://github.com/yangtopia/Relay/releases/latest)　·　[Google Meet 설정](#google-meet-설정)　·　[문제 해결](docs/support.md)
 
 **Apple Silicon · macOS 26 이상 · 무료 · 한국어 UI**
 
@@ -52,6 +52,8 @@ Relay는 macOS가 캡처할 수 있는 시스템 소리를 번역해 화면 위�
 ![다크 모드의 말풍선 표시와 일본어 송신 설정. 두 화자의 자막이 전환되는 예시](docs/screenshots/speech.jpg)
 
 영상과 회의 예시는 [직접 생성한 일러스트](docs/art/PROMPTS.md)에 실제 Relay 자막 뷰로 예문을 표시했습니다. 얼굴이 작거나 옆으로 돌아가 있거나 여러 사람이 동시에 말하면 위치나 번역이 틀릴 수 있습니다. 겹친 음성을 별도의 음원으로 분리하지 않습니다. 통역은 확정된 문장부터 순서대로 처리하므로 발화 길이와 기기 성능에 따라 지연이 생깁니다.
+
+마이크 통역은 기기에서 목소리와 문장 끝을 함께 분석합니다. 문장이 끝났을 가능성이 높을 때만 무음 대기 시간을 줄입니다. 짧은 대답은 기존 시간을 유지합니다.
 
 ## 메뉴 막대에서 제어하기
 

@@ -30,7 +30,7 @@ final class LanguageWindow: @unchecked Sendable {
 
 // Each model runs in a separate process. The owning actor serializes all
 // request/response pairs. A short read or helper exit never reuses a result.
-private final class AudioModel {
+final class AudioModel {
     private let task = Process()
     private let input = Pipe(), output = Pipe()
     func start(_ name:String) throws {
@@ -57,9 +57,13 @@ private final class AudioModel {
         packet.append(data)
         try input.fileHandleForWriting.write(contentsOf:packet)
     }
-    func read(_ count:Int) throws -> Data {
+    func read(_ count:Int,timeout:Int32? = nil) throws -> Data {
         var bytes = Data()
         while bytes.count < count {
+            if let timeout {
+                var fd = pollfd(fd:output.fileHandleForReading.fileDescriptor,events:Int16(POLLIN),revents:0)
+                guard poll(&fd,1,timeout) > 0 else { throw Problem("음성 분석 대기 시간이 초과됐어요.") }
+            }
             guard let data = try output.fileHandleForReading.read(upToCount:count-bytes.count), !data.isEmpty else {
                 throw Problem("음성 분석 엔진이 중단됐어요.")
             }

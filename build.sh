@@ -5,9 +5,9 @@ cd "${0:A:h}"
 app=build/Next/Relay.app
 if [[ -d $app ]]; then mv "$app" "$(mktemp -d build/previous-build.XXXXXX)/Relay.app.bak"; fi
 mkdir -p "$app/Contents"/{MacOS,Frameworks,Resources}
-cp build/VoiceKit/MacOS/{Kokoro,Language,SpeakerID} "$app/Contents/MacOS/"
+cp build/VoiceKit/MacOS/{Kokoro,Language,SpeakerID,Turns} "$app/Contents/MacOS/"
 cp build/VoiceKit/Frameworks/{libonnxruntime.1.23.2.dylib,libsherpa-onnx-c-api.dylib} "$app/Contents/Frameworks/"
-cp -R build/VoiceKit/Resources/{model.onnx,voices.bin,tokens.txt,LICENSE,espeak-ng-data,lexicon-us-en.txt,speaker-campplus.onnx,tiny-encoder.int8.onnx,tiny-decoder.int8.onnx} "$app/Contents/Resources/"
+cp -R build/VoiceKit/Resources/{model.onnx,voices.bin,tokens.txt,LICENSE,espeak-ng-data,lexicon-us-en.txt,speaker-campplus.onnx,tiny-encoder.int8.onnx,tiny-decoder.int8.onnx,silero.onnx,smart-turn.onnx} "$app/Contents/Resources/"
 cp Info.plist "$app/Contents/"
 swift Voice/Icon.swift
 iconutil -c icns build/Relay.iconset -o "$app/Contents/Resources/Relay.icns"

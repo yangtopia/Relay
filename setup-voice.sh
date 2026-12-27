@@ -31,3 +31,15 @@ if [[ ! -f "$speaker" ]]; then
     mv "$speaker.partial" "$speaker"
 fi
 echo "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b  $speaker" | shasum -a 256 -c -
+
+# Pinned ONNX headers match the runtime already linked by sherpa-onnx.
+mkdir -p inference
+while read -r sha name url; do
+    file="inference/$name"
+    if [[ ! -f "$file" ]]; then
+        curl -fsSL --retry 3 "$url" -o "$file.partial"
+        echo "$sha  $file.partial" | shasum -a 256 -c -
+        mv "$file.partial" "$file"
+    fi
+    echo "$sha  $file" | shasum -a 256 -c -
+done < ../Voice/models.txt

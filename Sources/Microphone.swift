@@ -13,7 +13,7 @@ struct MicPause {
     private var floor: Float = 0.001
     private var peak: Float = 0
 
-    mutating func boundary(rms: Float, duration: Double) -> Bool {
+    mutating func boundary(rms: Float, duration: Double, completed: Bool = false) -> Bool {
         // A fan or open office may never reach absolute silence. Track the
         // noise floor slowly, and allow a larger drop after a loud syllable.
         let dt = Float(duration)
@@ -25,12 +25,13 @@ struct MicPause {
             return false
         }
         quiet += duration
-        guard quiet >= threshold else { return false }
+        let early = completed && speech >= 0.82 && quiet >= 0.26
+        guard early || quiet >= threshold else { return false }
         let finalize = speech >= 0.10
         speech = 0
         return finalize
     }
-    mutating func boundary(_ pcm: AVAudioPCMBuffer) -> Bool {
+    mutating func boundary(_ pcm: AVAudioPCMBuffer, completed:Bool = false) -> Bool {
         var rms: Float = 0
         let count = vDSP_Length(pcm.frameLength)
         if let channel = pcm.int16ChannelData?[0] {
@@ -43,7 +44,62 @@ struct MicPause {
         } else if let channel = pcm.floatChannelData?[0] {
             vDSP_rmsqv(channel,1,&rms,count)
         } else { return false }
-        return boundary(rms:rms,duration:Double(count)/pcm.format.sampleRate)
+        return boundary(rms:rms,duration:Double(count)/pcm.format.sampleRate,completed:completed)
+    }
+}
+
+// Owned by the serial mic worker, never called on a capture or UI queue.
+// Both neural decisions are advisory. No model may bypass the language,
+// echo or minimum-speech checks, or extend the previous maximum pause.
+final class TurnDetector {
+    private var model: AudioModel?
+    private var pending = Data()
+    private var first = true
+    private var tracker = MicPause()
+    private(set) var predictions = 0
+    private(set) var advanced = 0
+    private(set) var frames = 0
+    private(set) var completion:Float = -1
+    var quiet: Double { tracker.quiet }
+    var available:Bool { model != nil }
+
+    init(enabled:Bool = true) {
+        guard enabled else { return }
+        let detector = AudioModel()
+        do {
+            try detector.start("Turns")
+            model = detector
+        } catch { detector.stop() }
+    }
+    deinit { model?.stop() }
+
+    private func score(_ pcm: AVAudioPCMBuffer) -> Bool {
+        guard let model, let samples = pcm.int16ChannelData?[0],
+              pcm.format.sampleRate == 16000, pcm.format.channelCount == 1 else { return false }
+        pending.append(Data(bytes:samples,count:Int(pcm.frameLength)*2))
+        // Bound IPC frequency even with a 5 ms audio device.
+        guard pending.count >= 1024 else { return false }
+        defer { pending.removeAll(keepingCapacity:true) }
+        do {
+            try model.send(pending)
+            let data = try model.read(8,timeout:first ? 2000 : 250)
+            first = false
+            frames += 1
+            let scores = data.withUnsafeBytes { Array($0.bindMemory(to:Float.self)) }
+            if completion < 0 && scores[1] >= 0 { predictions += 1 }
+            completion = scores[1]
+            return scores[0] < 0.25 && completion >= 0.85 && completion <= 1
+        } catch {
+            model.stop()
+            self.model = nil
+            return false
+        }
+    }
+
+    func boundary(_ pcm: AVAudioPCMBuffer) -> Bool {
+        let end = tracker.boundary(pcm,completed:score(pcm))
+        if end && quiet < MicPause.pauseLength { advanced += 1 }
+        return end
     }
 }
 
@@ -133,7 +189,7 @@ struct MicGate {
     let output: AsyncStream<AnalyzerInput>.Continuation
     private let reference: PlaybackReference
     private let replies: BriefReplies
-    private var pause = MicPause()
+    private let pause = TurnDetector()
     private var samples = Data()
     private var leadingBytes: Int?
     private var preceding: Bool?
@@ -162,10 +218,12 @@ struct MicGate {
             }
             return nil
         }
-        if pause.quiet >= MicPause.pauseLength {
+        if end || pause.quiet >= MicPause.pauseLength {
             // Give Speech trailing context beyond the requested endpoint
             // immediately, including when there is no further microphone input.
-            let tail = min(samples.count,bytesPerSecond * 3/10)
+            // Preserve at least 60 ms of quiet consonants on an early end.
+            let quietBytes = 2 * Int(max(0,pause.quiet-0.06) * 16000)
+            let tail = min(samples.count,bytesPerSecond * 3/10,quietBytes)
             if end { try await decide(trailingSilence:tail) }
             else { try emit(count:samples.count,allow:false) }
             let finalize = end && accepted

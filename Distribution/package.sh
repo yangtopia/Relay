@@ -44,8 +44,8 @@ echo '"CFBundleDisplayName" = "Relay";' > "$root/Resources/ko.lproj/InfoPlist.st
 cp LICENSE THIRD_PARTY.md Distribution/PrivacyInfo.xcprivacy "$root/Resources/"
 while read -r sha name source; do cp "build/notices/$name" "$root/Resources/Notices/"; done < Distribution/notices.txt
 cp build/VoiceKit/Resources/LICENSE "$root/Resources/Notices/Kokoro-LICENSE"
-cp -R build/VoiceKit/Resources/{model.onnx,voices.bin,tokens.txt,espeak-ng-data,lexicon-us-en.txt,speaker-campplus.onnx,tiny-encoder.int8.onnx,tiny-decoder.int8.onnx} "$root/Resources/"
-cp build/VoiceKit/MacOS/{Kokoro,Language,SpeakerID} "$root/MacOS/"
+cp -R build/VoiceKit/Resources/{model.onnx,voices.bin,tokens.txt,espeak-ng-data,lexicon-us-en.txt,speaker-campplus.onnx,tiny-encoder.int8.onnx,tiny-decoder.int8.onnx,silero.onnx,smart-turn.onnx} "$root/Resources/"
+cp build/VoiceKit/MacOS/{Kokoro,Language,SpeakerID,Turns} "$root/MacOS/"
 cp build/VoiceKit/Frameworks/{libonnxruntime.1.23.2.dylib,libsherpa-onnx-c-api.dylib} "$root/Frameworks/"
 swift Voice/Icon.swift
 iconutil -c icns build/Relay.iconset -o "$root/Resources/Relay.icns"
@@ -54,7 +54,7 @@ sign=(codesign --force --options runtime "$timeflag" --sign "$identity")
 for binary in "$root"/Frameworks/*.dylib; do
     "${sign[@]}" "$binary"
 done
-for helper in Kokoro Language SpeakerID; do
+for helper in Kokoro Language SpeakerID Turns; do
     args=()
     if [[ "$variant" == store ]]; then args=(--entitlements Distribution/Helper.entitlements); fi
     "${sign[@]}" "${args[@]}" -i "com.yangtopia.Relay.$helper" "$root/MacOS/$helper"
@@ -63,7 +63,7 @@ done
 codesign --verify --deep --strict --verbose=2 "$app"
 if [[ "$variant" == direct ]]; then
     codesign --verify -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$app"
-    for helper in Kokoro Language SpeakerID; do
+    for helper in Kokoro Language SpeakerID Turns; do
         (cd "$root/Resources"; "../MacOS/$helper" < /dev/null)
     done
 fi

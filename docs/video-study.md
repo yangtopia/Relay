@@ -45,7 +45,7 @@
 
 ## 다시 실행하기
 
-macOS 26 이상, Apple Silicon, Xcode와 FFmpeg, Python 3.10 이상이 필요합니다. 영어 음성 인식 모델과 영어·한국어 번역 언어팩을 먼저 설치하세요. 저장소 루트에서 아래 명령을 실행합니다.
+macOS 26 이상, Apple Silicon, Xcode와 FFmpeg, Python 3.10 이상이 필요합니다. 0.7.0부터는 처음 실행할 때 음성 모델도 내려받습니다. 영어 음성 인식 모델과 영어·한국어 번역 언어팩을 먼저 설치하세요. 저장소 루트에서 아래 명령을 실행합니다.
 
 ```sh
 ./test-video-study.sh 1

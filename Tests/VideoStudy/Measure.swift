@@ -26,6 +26,9 @@ import Translation
         var gaps = 0
         var revisions = 0
         var estimates = 0
+        var turnChecks = 0
+        var earlyEnds = 0
+        var boundaries = 0
         var clock = [Point]()
         var cues = [Point]()
     }
@@ -105,6 +108,10 @@ import Translation
         }
         // Pace 80 ms audio packets instead of sending the file all at once.
         // This exercises the streaming queue, not wall-clock subtitle latency.
+        // Replay a parallel microphone endpoint probe. No audio goes to
+        // any device and no probe decision is applied to incoming captions.
+        let probe = TurnDetector()
+        var boundaries = 0
         let begin = ProcessInfo.processInfo.systemUptime
         for offset in stride(from:0,to:bytes.count,by:2560) {
             let count = min(2560,bytes.count-offset)
@@ -112,12 +119,17 @@ import Translation
             buffer.frameLength = buffer.frameCapacity
             bytes.copyBytes(to:UnsafeMutableRawBufferPointer(start:buffer.int16ChannelData![0],count:count),from:offset..<(offset+count))
             feed.queue.sync { feed.push(buffer) }
+            if probe.boundary(buffer) { boundaries += 1 }
             let elapsed = ProcessInfo.processInfo.systemUptime-begin
             let wait = Double(offset+count)/32000/request.pace - elapsed
             if wait > 0 { try await Task.sleep(for:.seconds(wait)) }
         }
         feed.finishCaptions()
         var result = try await reader.value
+        guard probe.available && probe.frames > 0 else { throw Problem("Turn model unavailable") }
+        result.turnChecks = probe.predictions
+        result.earlyEnds = probe.advanced
+        result.boundaries = boundaries
         // Score the same fallback on independent publisher times, including
         // overlapping 3–10 s phrases as well as the full sampled span.
         let refs = request.cues
