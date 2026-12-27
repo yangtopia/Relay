@@ -16,7 +16,14 @@ download() {
     fi
 }
 download engine.tbz v1.12.30/sherpa-onnx-v1.12.30-osx-universal2-shared.tar.bz2 58dae0f501ffbad75a02872bbb9d49be238f313080340b0b8e902ba10f8b75e6 engine
-download model.tbz tts-models/kokoro-multi-lang-v1_0.tar.bz2 60703707bc05ccd48d60e1eb723f38b07d6e474795a0b6a588d7220400e0f7a4 model
+# The upstream archive was repacked. Both verified versions contain the
+# same files used by Relay, including the voice table and the model weights.
+model_sha=554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c
+previous_sha=60703707bc05ccd48d60e1eb723f38b07d6e474795a0b6a588d7220400e0f7a4
+if [[ -f model.tbz ]] && echo "$previous_sha  model.tbz" | shasum -a 256 -c -s; then
+    model_sha=$previous_sha
+fi
+download model.tbz tts-models/kokoro-multi-lang-v1_0.tar.bz2 "$model_sha" model
 download whisper.tbz asr-models/sherpa-onnx-whisper-tiny.tar.bz2 c46116994e539aa165266d96b325252728429c12535eb9d8b6a2b10f129e66b1 whisper
 speaker=3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
 if [[ ! -f "$speaker" ]]; then

@@ -105,7 +105,9 @@ struct CaptionHistory {
     private(set) var current = ""
 
     @discardableResult
-    mutating func accept(_ text: String, revision: Bool, newSpeaker: Bool = false) -> Bool {
+    mutating func accept(_ text: String, revision: Bool, newSpeaker: Bool = false, replacing: Int = 0) -> Bool {
+        // Both visible lines may belong to the retracted part of a long turn.
+        if replacing > 1 { preceding = nil; hiddenSentences = 0 }
         let sentences = CaptionLayout.sentences(text)
         // A progressive ASR segment can straddle two speakers. Keep its
         // old prefix hidden when the same segment is subsequently revised.

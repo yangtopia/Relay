@@ -5,7 +5,7 @@ import Translation
 @main struct Bilingual {
     @MainActor static func main() async throws {
         let sentenceFirst = CommandLine.arguments.contains("--sentence")
-        var preset = SpeechTranscriber.Preset.progressiveTranscription
+        var preset = SpeechTranscriber.Preset.timeIndexedProgressiveTranscription
         preset.reportingOptions.insert(.fastResults)
         let en = SpeechTranscriber(locale:.init(identifier:"en_US"),preset:preset)
         let ja = SpeechTranscriber(locale:.init(identifier:"ja_JP"),preset:preset)
@@ -27,6 +27,7 @@ import Translation
             var sentences = SentenceGate()
             var tail = JapaneseTail()
             var outputs: [String] = []
+            var turns: [String] = []
             var languages: [String] = []
             let enSession = TranslationSession(installedSource:.init(identifier:"en"),target:.init(identifier:"ko"))
             let jaSession = TranslationSession(installedSource:.init(identifier:"ja"),target:.init(identifier:"ko"))
@@ -36,7 +37,11 @@ import Translation
                 let values = router.route(batch,hint:hint)
                 let ready = sentenceFirst ? values.flatMap { sentences.accept($0) } : values
                 for item in ready {
-                    if languages.last != item.language { languages.append(item.language) }
+                    if languages.last != item.language {
+                        languages.append(item.language)
+                        turns.append("")
+                    }
+                    turns[turns.count-1] += item.text.lowercased() + " "
                     let speaker = await voices.identify(window:window,range:item.range,final:item.final,face:nil)
                     let source = !sentenceFirst && item.language == "ja" ? tail.crop(item.text).text : item.text
                     if sentenceFirst { precondition(item.final) }
@@ -48,6 +53,17 @@ import Translation
                 }
             }
             precondition(outputs.contains { $0.contains("회의") } && outputs.contains { $0.contains("날씨") })
+            if sentenceFirst {
+                // Checking the combined transcript missed losses when the
+                // same English sample occurred on both sides of Japanese.
+                precondition(turns.count == 3)
+                for index in [0,2] {
+                    let words = turns[index]
+                    guard let weather = words.range(of:"weather"), let meeting = words.range(of:"meeting"),
+                          weather.upperBound < meeting.lowerBound else { throw Problem("Missing English caption in turn \(index)") }
+                }
+                precondition(turns[1].contains("天気") && turns[1].contains("会議"))
+            }
             print("Captions",outputs.count)
             return languages
         }

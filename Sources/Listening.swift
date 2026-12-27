@@ -191,6 +191,24 @@ struct Heard {
     let final: Bool
     let language: String
     var end: Double { range.end.seconds }
+    // Number of previously displayed pieces of this same ASR range to revise.
+    // A later sentence is always a separate event, even after a correction.
+    var replacing = 0
+    struct WordEnd {
+        let letters: Int
+        let time: CMTime
+    }
+    var wordEnds: [WordEnd] = []
+    mutating func indexWords(_ input: AttributedString, offset: CMTime) {
+        guard input.runs.count > 1 else { return }
+        var count = 0
+        for run in input.runs {
+            count += input.characters[run.range].filter { $0.isLetter || $0.isNumber }.count
+            if let span = run.audioTimeRange, count > 0 {
+                wordEnds.append(WordEnd(letters:count,time:span.end + offset))
+            }
+        }
+    }
 }
 
 // Speech can replace a word with a run of periods on finalization. Translation
@@ -248,8 +266,7 @@ enum CaptionGaps {
 struct SentenceGate {
     private var previous: Heard?
     private var agreedStart = ""
-    private var committed = ""
-    private var through: CMTime?
+    private var shown: [Heard] = []
     private var lastFinal: CMTime?
 
     mutating func accept(_ input: Heard) -> [Heard] {
@@ -265,10 +282,11 @@ struct SentenceGate {
             reset()
         }
         var candidate = input
-        if input.final && committed.isEmpty { candidate.text = reconcileOpening(input.text) }
+        if input.final && shown.isEmpty { candidate.text = reconcileOpening(input.text) }
         candidate.text = CaptionGaps.clean(candidate.text,previous:previous?.text,agreed:agreedStart)
+        if candidate.text != input.text { candidate.wordEnds = [] }
         if input.final {
-            if let rest = remainder(candidate) { output.append(rest) }
+            if let rest = remainder(candidate) { output += corrections(rest,source:candidate) }
             lastFinal = input.range.end
             reset()
             return output
@@ -279,26 +297,30 @@ struct SentenceGate {
         guard let old = previous, let before = remainder(old), let current = remainder(candidate),
               let end = Self.boundary(in:current, agreeingWith:before) else { return output }
         let part = String(current.text[..<end]).trimmingCharacters(in:.whitespacesAndNewlines)
-        // Partial speech results have only a whole-range timestamp. Estimate
-        // the cut inside that range rather than assigning a later face to it.
-        let fraction = Double(part.count) / Double(current.text.count)
-        let time = CMTimeMinimum(old.range.end,current.range.start + CMTimeMultiplyByFloat64(current.range.duration,multiplier:fraction))
-        guard time > current.range.start else { return output }
-        committed += Self.key(part)
-        through = time
-        output.append(Heard(text:part,range:CMTimeRange(start:current.range.start,end:time),final:true,language:input.language))
+        let time = cut(part,in:current,source:candidate,limit:old.range.end)
+        guard time > current.range.start, time < current.range.end else { return output }
+        let piece = Heard(text:part,range:CMTimeRange(start:current.range.start,end:time),final:true,language:input.language)
+        shown.append(piece)
+        output.append(piece)
         return output
     }
 
     private mutating func reset() {
-        through = nil
-        committed = ""
+        shown.removeAll(keepingCapacity:true)
         agreedStart = ""
         previous = nil
     }
 
-    private static func key(_ text:String) -> String {
-        text.lowercased().filter { $0.isLetter || $0.isNumber }
+    private func cut(_ part:String, in rest:Heard, source:Heard, limit:CMTime) -> CMTime {
+        if !source.wordEnds.isEmpty {
+            let count = source.text.count - rest.text.count + part.count
+            let letters = source.text.prefix(count).filter { $0.isLetter || $0.isNumber }.count
+            if let time = source.wordEnds.first(where:{ $0.letters == letters })?.time,
+               time > rest.range.start && time < rest.range.end { return time }
+        }
+        // Volatile results often have just one timestamp for the entire range.
+        let fraction = Double(part.count) / Double(rest.text.count)
+        return CMTimeMinimum(limit,rest.range.start + CMTimeMultiplyByFloat64(rest.range.duration,multiplier:fraction))
     }
 
     // At language switches Speech can replace a stable opening with stray
@@ -321,29 +343,79 @@ struct SentenceGate {
         return final
     }
 
-    private func remainder(_ value:Heard) -> Heard? {
-        let start = through ?? value.range.start
-        guard value.range.end > start else { return nil }
-        var text = value.text[...]
-        if !committed.isEmpty {
-            // Punctuation, casing and spacing often change at finalization.
-            // Re-anchor on the last words if an earlier word was revised.
-            let normalized = Self.key(value.text)
-            var skip = committed.count
-            if !normalized.hasPrefix(committed) {
-                let anchor = String(committed.suffix(8))
-                if let match = normalized.prefix(skip + 12).range(of:anchor,options:.backwards) {
-                    skip = normalized.distance(from:normalized.startIndex,to:match.upperBound)
-                } else if !value.final { return nil }
-            }
-            while let c = text.first, skip > 0 {
-                if c.isNumber || c.isLetter { skip -= 1 }
-                text = text.dropFirst()
-            }
-            text = text.drop { $0.isWhitespace || ".,!?;:。！？、，".contains($0) }
+    // Compare actual text before removing anything. Ignore cosmetic punctuation
+    // and casing, but keep internal word boundaries, decimals and signs.
+    private static func after(_ piece:String, in text:Substring) -> Substring? {
+        let stops = ".!?。！？"
+        func separator(_ c:Character) -> Bool { c.isWhitespace || ".,!?;:。！？、，；：".contains(c) }
+        func numericSeparator(_ suffix:Substring) -> Character? {
+            guard let c = suffix.first, ".,:".contains(c), suffix.dropFirst().first?.isNumber == true else { return nil }
+            return c
         }
-        guard text.contains(where:{ $0.isLetter || $0.isNumber }) else { return nil }
-        return Heard(text:String(text),range:CMTimeRange(start:start,end:value.range.end),final:true,language:value.language)
+        var tail = text
+        for token in piece.split(whereSeparator:separator) {
+            tail = tail.drop(while:separator)
+            guard let match = tail.range(of:String(token),options:[.anchored,.caseInsensitive]) else { return nil }
+            tail = tail[match.upperBound...]
+            if let next = tail.first, !separator(next) { return nil } // can → cannot
+            if token.last?.isNumber == true,
+               numericSeparator(piece[token.endIndex...]) != numericSeparator(tail) { return nil }
+        }
+        let gap = tail.prefix(while:separator)
+        let rest = tail[gap.endIndex...]
+        // A period can be retracted when a sentence is extended ("We can."
+        // → "We can not approve it."). Revise the whole sentence in that case.
+        if !rest.isEmpty, let last = piece.last, stops.contains(last),
+           !gap.contains(where:{ stops.contains($0) }) { return nil }
+        return rest
+    }
+
+    private func remainder(_ value:Heard) -> Heard? {
+        guard !value.text.isEmpty else { return nil }
+        var start = value.range.start
+        var text = value.text[...]
+        var matched = 0
+        for piece in shown {
+            guard let tail = Self.after(piece.text,in:text) else { break }
+            text = tail
+            start = piece.range.end
+            matched += 1
+        }
+        let replacing = shown.count - matched
+        guard replacing == 0 || value.final else { return nil }
+        if replacing > 0 && (text.isEmpty || start >= value.range.end) {
+            // A shorter final may have removed an entire trailing sentence.
+            return Heard(text:value.text,range:value.range,final:true,language:value.language,replacing:shown.count)
+        }
+        guard value.range.end > start, text.contains(where:{ $0.isLetter || $0.isNumber }) else { return nil }
+        return Heard(text:String(text),range:CMTimeRange(start:start,end:value.range.end),
+                     final:true,language:value.language,replacing:replacing)
+    }
+
+    // Retranslate the changed part in place. When there is a separate next
+    // sentence, send it through normal speaker selection with its own range.
+    private func corrections(_ rest:Heard, source:Heard) -> [Heard] {
+        guard rest.replacing > 0 else { return [rest] }
+        let tokenizer = NLTokenizer(unit:.sentence)
+        tokenizer.setLanguage(NLLanguage(rawValue:String(rest.language.prefix(2))))
+        func spans(_ text:String) -> [Range<String.Index>] {
+            tokenizer.string = text
+            return tokenizer.tokens(for:text.startIndex..<text.endIndex)
+        }
+        let old = shown.suffix(rest.replacing)
+        let count = old.reduce(0) { $0 + spans($1.text).count }
+        let ranges = spans(rest.text)
+        guard count > 0, ranges.count > count else { return [rest] }
+        let index = ranges[count].lowerBound
+        let part = String(rest.text[..<index]).trimmingCharacters(in:.whitespacesAndNewlines)
+        let time = cut(part,in:rest,source:source,limit:rest.range.end)
+        guard time > rest.range.start && time < rest.range.end else { return [rest] }
+        return [
+            Heard(text:part,range:CMTimeRange(start:rest.range.start,end:time),
+                  final:true,language:rest.language,replacing:rest.replacing),
+            Heard(text:String(rest.text[index...]),range:CMTimeRange(start:time,end:rest.range.end),
+                  final:true,language:rest.language)
+        ]
     }
 
     private static func boundary(in current:Heard, agreeingWith previous:Heard) -> String.Index? {
@@ -391,28 +463,10 @@ struct SentenceGate {
     }
 }
 
-// Anchor expiry to the original audio timestamps, even when synthesis is busy.
-// Only complete, substantial phrases are compared, never partial/fuzzy matches.
-struct RecentPhrases {
-    private var recent: [(key:String,end:Double)] = []
-
-    mutating func accept(_ text: String, ending end: Double, minimum: Int) -> Bool {
-        let key = text.lowercased().filter { $0.isLetter || $0.isNumber }
-        guard !key.isEmpty else { return false }
-        recent.removeAll { end - $0.end > 6 }
-        if key.count >= minimum {
-            guard !recent.contains(where:{ $0.key == key }) else { return false }
-            recent.append((key,end))
-        }
-        return true
-    }
-}
-
 // One instance per microphone session. Speech can finalize a range both at
 // a detected pause and on its own. Only a previously unheard suffix may pass.
 struct MicTranscript {
     private var through = -Double.infinity
-    private var recent = RecentPhrases()
 
     mutating func accept(_ input: AttributedString, range: CMTimeRange) -> String? {
         let start = range.start.seconds, end = range.end.seconds
@@ -437,9 +491,9 @@ struct MicTranscript {
             (0x3130...0x318F).contains($0.value)
         }
         guard korean || !text.contains(where: \.isLetter) else { return nil }
-        // An echo can have entirely new timestamps. Don't suppress ordinary
-        // repeated acknowledgements or extend the window on a rejected copy.
-        return recent.accept(text,ending:end,minimum:7) ? text : nil
+        // Disjoint audio may intentionally repeat a phrase. Echo suppression
+        // happens in MicGate against actual playback, before transcription.
+        return text.contains(where:{ $0.isLetter || $0.isNumber }) ? text : nil
     }
 }
 
@@ -485,7 +539,7 @@ struct MicTranscript {
     // Closing one input is different from repeatedly forcing the same
     // analyzer to finalize, which can turn later English words into dots.
     private func recognize(_ audio:AsyncStream<AnalyzerInput>, locale:Locale, language:String, offset:CMTime) async throws {
-        let module = SpeechTranscriber(locale:locale,preset:.progressiveTranscription)
+        let module = SpeechTranscriber(locale:locale,preset:.timeIndexedProgressiveTranscription)
         let analyzer = SpeechAnalyzer(modules:[module])
         let reader = Task { try await read(module,language:language,microphone:false,offset:offset) }
         do {
@@ -514,8 +568,9 @@ struct MicTranscript {
             }
             if text.isEmpty { continue }
             let range = CMTimeRange(start:r.range.start + offset,duration:r.range.duration)
-            let value = Heard(text:text,range:range,final:r.isFinal,language:language)
+            var value = Heard(text:text,range:range,final:r.isFinal,language:language)
             if microphone { stream.continuation.yield([value]); continue }
+            value.indexWords(r.text,offset:offset)
             pending.removeAll { $0.language == language && !$0.final && $0.range.start == value.range.start }
             pending.append(value)
             if r.isFinal && !bilingual { flush(); continue }
@@ -549,7 +604,7 @@ struct LanguageRouter {
     private var lastStart = -1.0
 
     mutating func route(_ batch:[Heard], hint:String?) -> [Heard] {
-        guard let end = batch.map(\.end).max(), end > lastEnd-0.45 else { return [] }
+        guard let end = batch.map(\.end).max() else { return [] }
         let japanese = batch.last(where: { $0.language == "ja" })
         let sample = String((japanese?.text ?? "").suffix(12))
         let japaneseLetters = sample.unicodeScalars.filter { (0x3040...0x30ff).contains($0.value) || (0x4e00...0x9fff).contains($0.value) }.count
@@ -560,13 +615,27 @@ struct LanguageRouter {
         defer { for value in batch { previous[value.language] = value } }
         var result = [Heard]()
         for var value in batch where value.language == language {
-            if value.end < lastEnd - 0.45 { continue }
             let switching = selected != language
+            let sameRange = !switching && value.range.start.seconds == lastStart
+            // Speech can move the end back more than 450 ms when it splits a
+            // partial into two sentences. Keep the first sentence's final,
+            // but never reopen an already closed interval.
+            if sameRange && lastFinal { continue }
+            if value.end < lastEnd - 0.45 && !(sameRange && value.final) { continue }
             if switching {
                 if selected != nil && (value.end <= lastEnd + 0.12 || value.end < end - 0.5) { continue }
                 skip = ""
-                if let old = previous[language], old.range.start == value.range.start, !old.final {
-                    skip = String(zip(old.text,value.text).prefix(while: { $0 == $1 }).map { $0.0 })
+                // Trim only speech covered by the previous lane. A tentative
+                // result extending into the new turn can include its opening.
+                if selected != nil, let old = previous[language], !old.final,
+                   old.range.start == value.range.start, old.end <= lastEnd + 0.12,
+                   old.range.start.seconds < lastEnd {
+                    var prefix = value.text.commonPrefix(with:old.text)
+                    let next = value.text.dropFirst(prefix.count).first
+                    if language == "en", next?.isLetter == true {
+                        while prefix.last?.isLetter == true { prefix.removeLast() }
+                    }
+                    skip = prefix
                 }
                 if language == "ja", selected != nil,
                    let start = value.text.unicodeScalars.firstIndex(where: { (0x3040...0x30ff).contains($0.value) || (0x4e00...0x9fff).contains($0.value) }) {
@@ -575,10 +644,11 @@ struct LanguageRouter {
                 }
             } else if value.range.start.seconds != lastStart { skip = "" }
             if !skip.isEmpty && value.text.hasPrefix(skip) {
+                value.wordEnds = []
                 value.text = String(value.text.dropFirst(skip.count)).trimmingCharacters(in:.whitespacesAndNewlines)
             }
             if value.text.isEmpty { continue }
-            if !switching && lastText == value.text && lastStart == value.range.start.seconds && (lastFinal || !value.final) { continue }
+            if sameRange && lastText == value.text && !value.final { continue }
             selected = language
             lastText = value.text
             lastEnd = value.end

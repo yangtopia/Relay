@@ -45,6 +45,13 @@ final class Probe: NSPanel {
         precondition(history.current == third && history.previous == first)
         precondition(history.accept(first + " " + second + " " + third,revision:false))
         precondition(history.previous == second && history.current == third)
+        history.accept("오후 세 시입니다.",revision:false)
+        history.accept("오후 다섯 시입니다.",revision:true,replacing:1)
+        precondition(history.previous == third && history.current == "오후 다섯 시입니다.")
+        history.accept("계약서를 가져오세요.",revision:false)
+        precondition(history.previous == "오후 다섯 시입니다.")
+        history.accept("내일 결정합니다.",revision:true,replacing:2)
+        precondition(history.previous == nil && history.current == "내일 결정합니다.")
         let panel = Probe(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         let subtitle = Subtitle(panel:panel)
         let view = panel.contentView as! CaptionView
@@ -82,7 +89,7 @@ final class Probe: NSPanel {
             print("Opacity", percent, alpha)
         }
         subtitle.show("오늘은 날씨가 좋아요.")
-        subtitle.show("오늘은 날씨가 맑아요.",revision:true)
+        subtitle.correct("오늘은 날씨가 맑아요.",replacing:1)
         precondition(view.highlights.count == 1)
         try await Task.sleep(for:.milliseconds(320))
         let changedBox = view.box

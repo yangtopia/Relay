@@ -356,6 +356,10 @@ struct BalloonAnchor {
         }
         expireIfStalled()
     }
+    func correct(_ text:String, replacing:Int) {
+        if unassigned != nil { unassigned = text }
+        overlay.correct(text,replacing:replacing)
+    }
     func show(_ text: String, revision: Bool, end: Double, voice: Int? = nil, observed: SpeakerTrack? = nil) {
         timeout?.cancel()
         let fresh = ProcessInfo.processInfo.systemUptime - lastReceipt < 0.28

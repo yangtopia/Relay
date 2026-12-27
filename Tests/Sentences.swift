@@ -1,7 +1,135 @@
 import CoreMedia
+import Foundation
+import Speech
+import Translation
 
 @main struct SentenceTests {
-    static func main() {
+    static func corrections() {
+        func heard(_ text:String, _ end:Double, _ lang:String = "en", final:Bool = false) -> Heard {
+            Heard(text:text,range:CMTimeRange(start:.zero,end:CMTime(seconds:end,preferredTimescale:16000)),final:final,language:lang)
+        }
+        var router = LanguageRouter()
+        let phrase = "Hello, the weather is beautiful today."
+        let partial = heard(phrase + " What",3)
+        let settled = heard(phrase,2.4,final:true)
+        precondition(router.route([partial],hint:"en").count == 1)
+        precondition(router.route([settled],hint:"en").map(\.text) == [phrase])
+        precondition(router.route([partial,settled],hint:"en").isEmpty)
+        router = LanguageRouter()
+        let early = heard("Hello, the weather is beautiful",2)
+        _ = router.route([early,heard("こんにちは",1.5,"ja")],hint:"ja")
+        precondition(router.route([settled],hint:"en").map(\.text) == [phrase])
+        print("PASS: shortened final and complete opening after automatic language switch")
+        let cases = [
+            ("en","Let's meet at three.","Let's meet at three."),
+            ("en","Let's meet at three.","Let's meet at five."),
+            ("en","Let's meet at three.","Let's meet at seven."),
+            ("en","Let's meet at nine.","Let's meet at eleven."),
+            ("en","We can approve it.","We cannot approve it."),
+            ("en","It costs 15 dollars.","It costs 50 dollars."),
+            ("ja","会議は午後三時です。","会議は午後三時です。"),
+            ("ja","会議は午後三時です。","会議は午後五時です。"),
+            ("ja","会議は午後三時半です。","会議は午後五時です。"),
+            ("ja","会議は午後三時です。","会議は午後五時半です。"),
+            ("ja","予約を変更します。","予約を変更しません。"),
+            ("ja","来週の月曜日です。","来週の火曜日です。"),
+            ("en","We can.","We cannot."),
+            ("en","We can.","We can not approve it."),
+            ("en","It is nowhere.","It is now here."),
+            ("en","Pay 3.14.","Pay 3,14."),
+            ("en","Pay 3.14.","Pay 314."),
+            ("en","Pay 314.","Pay 3.14."),
+            ("en","Pay 3.","Pay 3.14.")
+        ]
+        for (lang, early, real) in cases {
+            var gate = SentenceGate()
+            let next = lang == "en" ? "Bring the contract." : "資料をお持ちください。"
+            let sep = lang == "en" ? " " : ""
+            precondition(gate.accept(heard(early,1.25,lang)).isEmpty)
+            let first = gate.accept(heard(early+sep+next,2.35,lang))
+            precondition(first.map(\.text) == [early],early)
+            let final = heard(real+sep+next,2.7,lang,final:true)
+            let result = gate.accept(final)
+            var labels = [early]
+            for item in result {
+                precondition(item.range.duration.seconds > 0)
+                labels.removeLast(item.replacing)
+                labels.append(item.text)
+            }
+            precondition(labels == [real,next],"\(early) → \(labels)")
+            precondition(result.count == (early == real ? 1 : 2))
+            if result.count == 2 { precondition(result[0].range.end == result[1].range.start) }
+            precondition(gate.accept(final).isEmpty)
+        }
+        print("PASS: \(cases.count) English/Japanese cumulative finals, negation, numbers, intact following sentence")
+
+        var gate = SentenceGate()
+        _ = gate.accept(heard("One.",1))
+        _ = gate.accept(heard("One. Two.",2))
+        _ = gate.accept(heard("One. Two. Three.",3))
+        let changed = gate.accept(heard("One. Ten. Three.",3.5,final:true))
+        precondition(changed.map(\.text) == ["Ten.","Three."] && changed.map(\.replacing) == [1,0])
+        gate = SentenceGate()
+        _ = gate.accept(heard("One.",1))
+        _ = gate.accept(heard("One. Two.",2))
+        _ = gate.accept(heard("One. Two. Three.",3))
+        let shorter = gate.accept(heard("One.",1.2,final:true))
+        precondition(shorter.count == 1 && shorter[0].replacing == 2 && shorter[0].text == "One.")
+        gate = SentenceGate()
+        _ = gate.accept(heard("Yes.",1))
+        _ = gate.accept(heard("Yes. Yes.",1.9))
+        let repeated = gate.accept(heard("Yes. Yes.",2,final:true))
+        precondition(repeated.map(\.text) == ["Yes."] && repeated[0].replacing == 0)
+        gate = SentenceGate()
+        _ = gate.accept(heard("We can.",1))
+        _ = gate.accept(heard("We can. Next.",2))
+        precondition(gate.accept(heard("We cannot agree",2.4)).isEmpty)
+        let merged = gate.accept(heard("We cannot agree today.",2.5,final:true))
+        precondition(merged.count == 1 && merged[0].replacing == 1 && merged[0].text == "We cannot agree today.")
+        gate = SentenceGate()
+        _ = gate.accept(heard("Ready.",1.25))
+        var line = heard("Ready. Next sentence.",2.35)
+        var a = AttributedString("Ready.")
+        var b = AttributedString(" Next sentence.")
+        a.audioTimeRange = CMTimeRange(start:.zero,end:CMTime(value:9,timescale:10))
+        b.audioTimeRange = CMTimeRange(start:CMTime(value:9,timescale:10),end:CMTime(value:22,timescale:10))
+        line.indexWords(a+b,offset:CMTime(value:1,timescale:10))
+        let timed = gate.accept(line)
+        precondition(timed.count == 1 && timed[0].range.end.seconds == 1)
+        print("PASS: multiple pieces, shortened or merged finals, repeated text, word timing and offset")
+    }
+    // Test the displayed history with real on-device translations. No
+    // language packs are required for the default, deterministic tests.
+    @MainActor static func translatedCorrections() async throws {
+        for (lang,old,new,tail) in [
+            ("en","The meeting starts at three.","The meeting starts at five.","Bring the contract."),
+            ("ja","会議は午後三時半です。","会議は午後五時です。","資料をお持ちください。"),
+            ("en","We can approve it.","We cannot approve it.","Bring the contract."),
+            ("ja","予約を変更します。","予約を変更しません。","資料をお持ちください。")
+        ] {
+            let session = TranslationSession(installedSource:.init(identifier:lang),target:.init(identifier:"ko"))
+            try await session.prepareTranslation()
+            var gate = SentenceGate()
+            var history = CaptionHistory()
+            let sep = lang == "ja" ? "" : " "
+            var rendered = [String]()
+            for (text,final,t) in [(old,false,1.2),(old+sep+tail,false,2.3),(new+sep+tail,true,2.6)] {
+                let range = CMTimeRange(start:.zero,end:CMTime(seconds:t,preferredTimescale:16000))
+                for item in gate.accept(Heard(text:text,range:range,final:final,language:lang)) {
+                    let output = CaptionGaps.clean(try await session.translate(item.text).targetText)
+                    history.accept(output,revision:item.replacing > 0,replacing:item.replacing)
+                    rendered.append(output)
+                }
+            }
+            precondition(rendered.count == 3 && rendered[0] != rendered[1])
+            precondition(history.previous == rendered[1] && history.current == rendered[2])
+            print("PASS",lang,rendered)
+        }
+    }
+
+    @MainActor static func main() async throws {
+        corrections()
+        if CommandLine.arguments.contains("--translate") { try await translatedCorrections() }
         var gate = SentenceGate()
         func accept(_ text:String, _ end:Int64, start:Int64 = 0, final:Bool = false, lang:String = "en") -> [String] {
             let range = CMTimeRange(start:CMTime(value:start,timescale:10),end:CMTime(value:end,timescale:10))

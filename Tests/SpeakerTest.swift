@@ -102,6 +102,8 @@ import CoreVideo
         for i in 0..<3 {
             session.observe([Mouth(rect:left,gap:i == 1 ? 0.2 : 0.02)],at:Double(i)/15,audible:true)
         }
+        session.correct("화자 정정 테스트",replacing:1)
+        precondition(live.history.current == "화자 정정 테스트" && live.history.previous == nil)
         let attached = live.balloon!.body
         precondition(live.balloon?.tail != nil && attached.midX < live.bounds.midX)
         precondition(live.balloon?.tail?.side == .right)

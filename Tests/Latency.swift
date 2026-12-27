@@ -57,6 +57,8 @@ import Translation
                     let ready = now()
                     print(String(format:"end %.3f ASR %.3f translate %.3f synthesis %.3f total-to-ready %.3f audio %.3f",end,recognized-end,translated-recognized,ready-translated,ready-end,sound.duration))
                     guard let data = sound.data, sound.duration > 0.5, heard.final else { throw Problem("음성 합성 실패") }
+                    // Model successful playback only after rendering, as Voice.play does.
+                    reference.appendPCM16Wave(data,rate:sound.format.sampleRate)
                     rendered.append((data,reference))
                     turns += 1
                 }

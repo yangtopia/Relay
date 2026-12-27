@@ -470,11 +470,61 @@ enum Devices {
     }
 }
 
+// The single recognition consumer prepares at most one sentence ahead. It
+// cannot read the third until the second has taken the playback slot.
+@MainActor final class SpeechPipeline {
+    private var playback: Task<Void,Error>?
+    private var preparing = false
+    private var stopped = false
+    var onBusy: ((Bool) -> Void)?
+    var onFailure: ((Error) -> Void)?
+
+    func submit<Sound>(prepare: () async throws -> Sound,
+                       play: @escaping @MainActor (Sound) async throws -> Void) async throws {
+        try Task.checkCancellation()
+        guard !stopped else { throw CancellationError() }
+        precondition(!preparing, "SpeechPipeline requires a single producer")
+        preparing = true
+        defer { preparing = false }
+        onBusy?(true)
+        let next = try await prepare()
+        try await playback?.value
+        try Task.checkCancellation()
+        guard !stopped else { throw CancellationError() }
+        playback = Task { @MainActor [weak self] in
+            do {
+                try Task.checkCancellation()
+                try await play(next)
+                if self?.preparing == false && !Task.isCancelled { self?.onBusy?(false) }
+            } catch {
+                // Report a lost output device even if no next batch arrives.
+                if !Task.isCancelled {
+                    self?.stopped = true
+                    self?.onFailure?(error)
+                }
+                throw error
+            }
+        }
+    }
+
+    func finish() async throws { try await playback?.value }
+
+    func stop() {
+        stopped = true
+        playback?.cancel()
+        playback = nil
+        onFailure = nil
+        onBusy = nil
+    }
+}
+
 @MainActor final class Voice {
     var player: AVAudioPlayer?
     private var synthesizer: AVSpeechSynthesizer?
     var reference: PlaybackReference?
+    let pipeline = SpeechPipeline()
     func stop() {
+        pipeline.stop()
         synthesizer?.stopSpeaking(at:.immediate)
         synthesizer = nil
         player?.stop()
@@ -492,9 +542,7 @@ enum Devices {
             wav = try await Kokoro.shared.render(text,voice:choice,speed:rate)
         }
         try Task.checkCancellation()
-        let sound = try AVAudioPlayer(data:wav)
-        reference?.appendPCM16Wave(wav,rate:sound.format.sampleRate)
-        return sound
+        return try AVAudioPlayer(data:wav)
     }
 
     // Render to memory. Never let the synthesizer select a playback device.
@@ -552,15 +600,23 @@ enum Devices {
     func send(_ text:String, language:String = "en") async throws {
         try Task.checkCancellation()
         let sound = try await render(text,language:language)
+        try await play(sound)
+    }
+
+    func play(_ sound: AVAudioPlayer) async throws {
         try Task.checkCancellation()
         guard let uid = Devices.loop else { throw Problem("BlackHole 2ch 연결이 끊겼어요.") }
         player = sound
         defer { sound.stop(); player = nil }
         sound.currentDevice = uid
         guard sound.prepareToPlay(), sound.currentDevice == uid, sound.play() else { throw Problem("가상 마이크를 열 수 없어요.") }
+        // Do not treat a cached, cancelled or failed utterance as echo.
+        if let reference, let wav = sound.data {
+            reference.appendPCM16Wave(wav,rate:sound.format.sampleRate)
+        }
         while sound.isPlaying {
             guard sound.currentDevice == uid, Devices.loop == uid else { throw Problem("출력 장치가 변경되어 송신을 중지했어요.") }
-            try await Task.sleep(for: .milliseconds(80))
+            try await Task.sleep(for: .milliseconds(20))
         }
     }
 }

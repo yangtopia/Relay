@@ -196,7 +196,7 @@ import AVFoundation
                 }
                 status = "음성 인식 준비 중…"
                 guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else { throw Problem("지원되지 않는 인식 언어입니다.") }
-                var preset = mic ? SpeechTranscriber.Preset.transcription : .progressiveTranscription
+                var preset = mic ? SpeechTranscriber.Preset.transcription : .timeIndexedProgressiveTranscription
                 preset.reportingOptions.insert(.fastResults)
                 if mic { preset.attributeOptions.insert(.audioTimeRange) }
                 let module = SpeechTranscriber(locale:supported,preset:preset)
@@ -251,6 +251,15 @@ import AVFoundation
                 voice = speaker
                 defer { input.stop(); speaker.stop() }
                 if mic {
+                    speaker.pipeline.onBusy = { [weak self] busy in
+                        guard let self, generation == token else { return }
+                        sending = busy
+                        status = listeningStatus
+                    }
+                    speaker.pipeline.onFailure = { [weak self] error in
+                        guard let self, generation == token else { return }
+                        fail(error)
+                    }
                     input.micStatus = { [weak self] state in
                         guard let self, generation == token else { return }
                         micState = state
@@ -267,7 +276,6 @@ import AVFoundation
                 var sentences = SentenceGate()
                 var tail = JapaneseTail()
                 var sequence = CaptionSequence()
-                var spoken = RecentPhrases()
                 var lastLanguage = ""
                 var lastInput = ""
                 var lastOutput = ""
@@ -294,7 +302,7 @@ import AVFoundation
                         // Use the mouth track at speech time, before translation.
                         let observed = speakers?.track(ending:result.end)
                         var number: Int?
-                        if let voices, let window {
+                        if result.replacing == 0, let voices, let window {
                             number = await voices.identify(window:window,range:result.range,final:result.final,face:observed?.id)
                             try Task.checkCancellation()
                             speakerNumber = number
@@ -318,15 +326,17 @@ import AVFoundation
                         lastOutput = output
                         translated = output
                         if mic {
-                            // Slightly different recognitions may translate to the
-                            // same sentence. Never enqueue a second copy.
-                            guard spoken.accept(output,ending:result.end,minimum:target == "ja" ? 9 : 16) else { continue }
-                            sending = true
-                            status = listeningStatus
-                            try await speaker.send(output,language:target)
-                            try Task.checkCancellation()
-                            sending = false
-                            status = listeningStatus
+                            // MicTranscript has already accepted a distinct audio
+                            // interval. Two turns can have identical translations.
+                            let language = target
+                            try await speaker.pipeline.submit {
+                                try await speaker.render(output,language:language)
+                            } play: { sound in
+                                try await speaker.play(sound)
+                            }
+                        } else if result.replacing > 0 {
+                            if let speakers { speakers.correct(output,replacing:result.replacing) }
+                            else { overlay.correct(output,replacing:result.replacing) }
                         } else {
                             let revision = sequence.revision(for:result.range, final:result.final)
                             if let speakers { speakers.show(output,revision:revision,end:result.end,voice:number,observed:observed) }
@@ -334,6 +344,7 @@ import AVFoundation
                         }
                     }
                 }
+                try await speaker.pipeline.finish()
                 if generation == token { stop() }
             } catch {
                 if generation == token { fail(error) }

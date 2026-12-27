@@ -324,14 +324,14 @@ struct Balloon: Equatable {
         }
     }
 
-    func update(_ text: String, size: CGFloat, revision: Bool, preview: Bool = false, newSpeaker: Bool = false) {
+    func update(_ text: String, size: CGFloat, revision: Bool, preview: Bool = false, newSpeaker: Bool = false, replacing: Int = 0) {
         // Reset the two lines and their animations in place. The panel remains
         // visible, so switching speakers does not flash or resize the window.
         if newSpeaker { reset() }
         else if previewing || preview { reset(keepPosition:true) }
         previewing = preview
         let old = history
-        let advanced = history.accept(text,revision:revision,newSpeaker:newSpeaker)
+        let advanced = history.accept(text,revision:revision,newSpeaker:newSpeaker,replacing:replacing)
         let correcting = revision && !advanced && !old.current.isEmpty
         if correcting && old.current == history.current && old.previous == history.previous &&
             size == fontSize && lastWidth == bounds.width && box.maxY == bounds.height { return }
@@ -522,6 +522,17 @@ struct Balloon: Equatable {
         }
         view.displayIfNeeded()
         if !panel.isVisible { panel.orderFrontRegardless() }
+        scheduleHide()
+    }
+    // An ASR correction belongs to the displayed speaker. Keep the panel,
+    // anchor and animation in place, even when tracking has moved on.
+    func correct(_ text:String, replacing:Int) {
+        guard panel.isVisible else { show(text); return }
+        view.update(text,size:savedFontSize,revision:true,replacing:replacing)
+        view.displayIfNeeded()
+        scheduleHide()
+    }
+    private func scheduleHide() {
         timer?.cancel()
         timer = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(6)) } catch { return }
