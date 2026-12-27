@@ -93,19 +93,26 @@ import Translation
         print("PASS loss of output route stops the queue without waiting for new speech")
     }
 
-    // Use real translation and TTS, simulating only the duration of playback.
+    // Use real translation and TTS. The optional route test plays silence.
     // Both utterances are ready at the start, modelling an existing backlog.
-    static func synthesis(_ language:String, loop:Bool) async throws {
+    static func synthesis(_ language:String, loop:Bool, serial:Bool = false) async throws {
         let voice = Voice()
         defer { voice.stop() }
         let reference = PlaybackReference()
         voice.reference = reference
         let session = TranslationSession(installedSource:.init(identifier:"ko"),target:.init(identifier:language))
         try await session.prepareTranslation()
+        if loop {
+            let sample = try await session.translate("준비되었습니다.").targetText
+            _ = try await voice.render(sample,language:language)
+        }
         let start = ProcessInfo.processInfo.systemUptime
         func now() -> Double { ProcessInfo.processInfo.systemUptime - start }
         var prepared = [Double](), starts = [Double](), ends = [Double]()
+        var playerStarts = [Double]()
         for sentence in ["안녕하세요. 오늘은 날씨가 정말 좋습니다.","내일 회의는 몇 시에 시작합니까?"] {
+            // Recreate the old serial schedule with the same models and player.
+            if serial { try await voice.pipeline.finish() }
             try await voice.pipeline.submit {
                 let translation = try await session.translate(sentence).targetText
                 let sound = try await voice.render(translation,language:language)
@@ -135,14 +142,24 @@ import Translation
                 return muted
             } play: { sound in
                 starts.append(now())
-                if loop { try await voice.play(sound) }
-                else { try await Task.sleep(for:.seconds(sound.duration)) }
+                if loop {
+                    let probe = Task { @MainActor in
+                        while sound.currentTime == 0 { try await Task.sleep(for:.milliseconds(3)) }
+                        playerStarts.append(now() - sound.currentTime)
+                    }
+                    defer { probe.cancel() }
+                    try await voice.play(sound)
+                } else { try await Task.sleep(for:.seconds(sound.duration)) }
                 ends.append(now())
             }
         }
         try await voice.pipeline.finish()
         precondition(starts.count == 2 && ends.count == 2 && starts[1] >= ends[0])
-        print(language,"ready",prepared,loop ? "silent BlackHole starts" : "simulated starts",starts,"ends",ends)
+        print(language,"ready",prepared,loop ? "silent BlackHole requests" : "simulated starts",starts,"ends",ends)
+        if loop {
+            guard playerStarts.count == 2 else { throw Problem("unavailable player clock") }
+            print(language,serial ? "serial" : "prefetch","estimated player gap (ms)",Int((playerStarts[1]-ends[0])*1000))
+        }
     }
 
     static func main() async throws {
@@ -157,7 +174,10 @@ import Translation
             }
         }
         if loop || CommandLine.arguments.contains("--synthesis") {
-            for lang in ["en","ja"] { try await synthesis(lang,loop:loop) }
+            for lang in ["en","ja"] {
+                if loop { try await synthesis(lang,loop:true,serial:true) }
+                try await synthesis(lang,loop:loop)
+            }
             await Kokoro.shared.reset()
         }
     }
