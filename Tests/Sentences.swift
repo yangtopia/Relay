@@ -97,6 +97,54 @@ import Translation
         let timed = gate.accept(line)
         precondition(timed.count == 1 && timed[0].range.end.seconds == 1)
         print("PASS: multiple pieces, shortened or merged finals, repeated text, word timing and offset")
+        let f = CaptionTiming.features("I agree.",in:"I agree. Please bring the documents tomorrow.",seconds:6)
+        let base = f.estimate([0,0,0,0,0])
+        precondition(abs(base - 6*8/Double("I agree. Please bring the documents tomorrow.".count)) < 1e-7)
+        for weights in [CaptionTiming.calibrated,[3,3,3,3,3],[-3,-3,-3,-3,-3]] {
+            let actual = f.estimate(weights)
+            precondition(actual > 0 && actual < 6 && abs(actual-base) <= 0.650001)
+        }
+        print("PASS: bounded fallback and word timing priority")
+        func shifted(_ text:String,_ start:Double,_ end:Double,_ final:Bool) -> Heard {
+            let time = CMTimeRange(start:CMTime(seconds:start,preferredTimescale:16000),
+                                   end:CMTime(seconds:end,preferredTimescale:16000))
+            return Heard(text:text,range:time,final:final,language:"en")
+        }
+        for lead in [0.24,3.0] {
+            gate = SentenceGate()
+            let first = "The meeting starts in the morning."
+            let full = first + " Bring the contract."
+            _ = gate.accept(shifted(first,0,4.88,false))
+            let early = gate.accept(shifted(full,0,5.76,false))
+            precondition(early.map(\.text) == [first])
+            let settled = gate.accept(shifted(full,lead,5.76,true))
+            precondition(settled.map(\.text) == ["Bring the contract."] && settled[0].replacing == 0)
+            precondition(settled[0].range.start.seconds >= lead)
+            let repeated = gate.accept(shifted(first,5.76,8.3,true))
+            precondition(repeated.map(\.text) == [first] && repeated[0].replacing == 0)
+        }
+        gate = SentenceGate()
+        _ = gate.accept(shifted("Meet at three.",0,3.0,false))
+        _ = gate.accept(shifted("Meet at three. Bring it.",0,4.2,false))
+        let revised = gate.accept(shifted("Meet at five. Bring it.",0.24,4.2,true))
+        precondition(revised.map(\.text) == ["Meet at five.","Bring it."] && revised[0].replacing == 1)
+        print("PASS: leading silence trimmed by 240 ms or 3 s without replaying the opening")
+        gate = SentenceGate()
+        _ = gate.accept(shifted("Meet at three.",0,3.0,false))
+        _ = gate.accept(shifted("Meet at three. Bring it.",0,5.0,false))
+        let trimmed = gate.accept(shifted("Meet at five. Bring it.",0.72,4.72,true))
+        precondition(trimmed.map(\.text) == ["Meet at five.","Bring it."] && trimmed[0].replacing == 1)
+        print("PASS: revised words with both endpoints trimmed")
+        for word in ["Uh","Um...","No.","Yes.","Go."] {
+            gate = SentenceGate()
+            _ = gate.accept(shifted(word,0,1.04,false))
+            let carry = gate.accept(shifted("To review",1.2,2.32,false))
+            if word.hasPrefix("U") { precondition(carry.isEmpty) }
+            else { precondition(carry.map(\.text) == [word]) }
+        }
+        gate = SentenceGate()
+        precondition(gate.accept(shifted("Uh.",0,1.04,true)).map(\.text) == ["Uh."])
+        print("PASS: abandoned English fillers, short answers, confirmed interjections")
     }
     // Test the displayed history with real on-device translations. No
     // language packs are required for the default, deterministic tests.

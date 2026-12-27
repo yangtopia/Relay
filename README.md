@@ -4,7 +4,7 @@
 
 마이크를 선택할 수 있는 통화 앱에서는 **내가 한국어로 말하면 상대방이 영어 또는 일본어로 듣습니다.** 두 기능은 따로 켜고 끌 수 있습니다.
 
-**[Mac용 Relay 0.6.0 다운로드](https://github.com/yangtopia/Relay/releases/download/v0.6.0/Relay-0.6.0-arm64.zip)**　·　[최신 버전](https://github.com/yangtopia/Relay/releases/latest)　·　[Google Meet 설정](#google-meet-설정)　·　[문제 해결](docs/support.md)
+**[Mac용 Relay 0.6.1 다운로드](https://github.com/yangtopia/Relay/releases/download/v0.6.1/Relay-0.6.1-arm64.zip)**　·　[최신 버전](https://github.com/yangtopia/Relay/releases/latest)　·　[Google Meet 설정](#google-meet-설정)　·　[문제 해결](docs/support.md)
 
 **Apple Silicon · macOS 26 이상 · 무료 · 한국어 UI**
 
@@ -69,7 +69,7 @@ Relay는 macOS가 캡처할 수 있는 시스템 소리를 번역해 화면 위�
 
 처음 사용할 때 필요한 macOS 인식·번역 언어팩을 설치합니다. 수신에는 화면 및 시스템 오디오 녹음 권한, 송신에는 마이크 권한이 필요합니다. 말풍선 모드에서만 화면 프레임을 분석합니다. Relay가 녹음이나 영상을 별도로 저장하지 않습니다. 통화 앱을 통해 전달되는 음성은 해당 서비스의 설정과 정책을 따릅니다.
 
-[개인정보 처리방침](docs/privacy.md) · [설치 및 지원](docs/support.md) · [개발 및 테스트](docs/development.md) · [오류 제보](https://github.com/yangtopia/Relay/issues)
+[개인정보 처리방침](docs/privacy.md) · [설치 및 지원](docs/support.md) · [개발 및 테스트](docs/development.md) · [유튜브 100회 검증](docs/video-study.md) · [오류 제보](https://github.com/yangtopia/Relay/issues)
 
 ## 라이선스
 

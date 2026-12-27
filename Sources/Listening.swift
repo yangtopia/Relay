@@ -260,10 +260,65 @@ enum CaptionGaps {
     }
 }
 
+// Estimate an English clause's end only when Speech provides a single
+// timestamp for the whole range. No transcript or audio is stored by the model.
+struct CaptionTiming {
+    // Frozen after the first 70 video segments. See docs/video-study.md.
+    // Word share, vowel-group share, internal pauses, lead and tail (seconds).
+    static let calibrated = [
+        0.0704590105686037, 0.025500123202068722, 0.05876079278079897,
+        0.1875927083451751, -0.13570649908578863
+    ]
+    var weights = calibrated
+
+    struct Features: Codable {
+        let base: Double
+        let delta: [Double]
+        let limit: Double
+
+        func estimate(_ weights:[Double]) -> Double {
+            let shift = zip(delta,weights).reduce(0) { $0 + $1.0 * $1.1 }
+            return base + min(limit,max(-limit,shift))
+        }
+    }
+
+    static func features(_ part:String, in text:String, seconds:Double) -> Features {
+        func measure(_ input:String) -> (words:Double,syllables:Double,pauses:Double) {
+            let words = input.split(whereSeparator:{ $0.isWhitespace })
+            var syllables = 0.0
+            for word in words {
+                var count = 0, inVowel = false
+                for letter in word {
+                    let vowel = "aeiouyAEIOUY".contains(letter)
+                    if vowel && !inVowel { count += 1 }
+                    inVowel = vowel
+                }
+                syllables += Double(max(1,count))
+            }
+            var pauses = 0.0
+            for c in input.dropLast() {
+                if ".?!".contains(c) { pauses += 1 }
+                if ",:;".contains(c) { pauses += 0.5 }
+            }
+            return (Double(words.count),syllables,pauses)
+        }
+        let a = measure(part), b = measure(text)
+        let x = Double(part.count)/Double(max(1,text.count))
+        let base = x * seconds
+        let delta = [(a.words/max(1,b.words)-x)*seconds,
+                     (a.syllables/max(1,b.syllables)-x)*seconds,
+                     a.pauses - x*b.pauses,1-x,x]
+        let limit = min(0.65,seconds*0.15,base*0.7,(seconds-base)*0.7)
+        return Features(base:base,delta:delta,limit:max(0,limit))
+    }
+}
+
 // Keep provisional text local. A final can be displayed immediately. In
 // particular, some Japanese results extend a single range for many sentences.
 // In that case require agreement across two hypotheses and following context.
 struct SentenceGate {
+    var timing = CaptionTiming()
+    private(set) var estimates = 0
     private var previous: Heard?
     private var agreedStart = ""
     private var shown: [Heard] = []
@@ -272,11 +327,11 @@ struct SentenceGate {
     mutating func accept(_ input: Heard) -> [Heard] {
         if let lastFinal, input.range.end <= lastFinal { return [] }
         var output: [Heard] = []
-        if let old = previous, old.language != input.language || old.range.start != input.range.start {
+        if let old = previous, !continues(old,with:input) {
             // A non-overlapping turn, or a switch to a different recognizer,
             // can arrive without a final for the preceding speech.
             if input.range.start >= old.range.end || input.language != old.language && input.end > old.end,
-               let rest = remainder(old) {
+               let rest = remainder(old), !Self.isAbandonedFiller(rest) {
                 output.append(rest)
             }
             reset()
@@ -305,13 +360,38 @@ struct SentenceGate {
         return output
     }
 
+    // Only applies when the recognizer abandons a partial at a turn
+    // change. Keep real short replies and every explicitly finalized word.
+    private static func isAbandonedFiller(_ row:Heard) -> Bool {
+        guard row.language.hasPrefix("en") else { return false }
+        let word = row.text.trimmingCharacters(in:.punctuationCharacters.union(.whitespacesAndNewlines))
+        return ["uh","uhh","um","umm","erm"].contains(word.lowercased())
+    }
+
+    // Speech can trim several seconds of leading silence on the final
+    // result. Keep already displayed pieces while their audio overlaps.
+    // A new non-overlapping utterance may legitimately have the same words.
+    private func continues(_ old:Heard, with input:Heard) -> Bool {
+        guard old.language == input.language else { return false }
+        if old.range.start == input.range.start { return true }
+        guard let first = shown.first, let last = shown.last,
+              input.range.start < old.range.end, input.range.end > old.range.start else { return false }
+        if Self.after(first.text,in:input.text[...]) != nil { return true }
+        guard input.range.start < last.range.end else { return false }
+        if input.range.end >= old.range.end { return true }
+        // Both edges can contract when a provisional word is corrected.
+        // Require substantial coverage so a trailing fragment stays separate.
+        let overlap = CMTimeRangeGetIntersection(old.range,otherRange:input.range)
+        return input.final && overlap.duration.seconds >= 0.5 * old.range.duration.seconds
+    }
+
     private mutating func reset() {
         shown.removeAll(keepingCapacity:true)
         agreedStart = ""
         previous = nil
     }
 
-    private func cut(_ part:String, in rest:Heard, source:Heard, limit:CMTime) -> CMTime {
+    private mutating func cut(_ part:String, in rest:Heard, source:Heard, limit:CMTime) -> CMTime {
         if !source.wordEnds.isEmpty {
             let count = source.text.count - rest.text.count + part.count
             let letters = source.text.prefix(count).filter { $0.isLetter || $0.isNumber }.count
@@ -319,7 +399,13 @@ struct SentenceGate {
                time > rest.range.start && time < rest.range.end { return time }
         }
         // Volatile results often have just one timestamp for the entire range.
-        let fraction = Double(part.count) / Double(rest.text.count)
+        var fraction = Double(part.count) / Double(rest.text.count)
+        let seconds = rest.range.duration.seconds
+        if rest.language.hasPrefix("en"), seconds.isFinite, seconds > 0.5 {
+            let features = CaptionTiming.features(part,in:rest.text,seconds:seconds)
+            fraction = features.estimate(timing.weights) / seconds
+            estimates += 1
+        }
         return CMTimeMinimum(limit,rest.range.start + CMTimeMultiplyByFloat64(rest.range.duration,multiplier:fraction))
     }
 
@@ -378,7 +464,7 @@ struct SentenceGate {
         for piece in shown {
             guard let tail = Self.after(piece.text,in:text) else { break }
             text = tail
-            start = piece.range.end
+            start = CMTimeMaximum(value.range.start,piece.range.end)
             matched += 1
         }
         let replacing = shown.count - matched
@@ -394,7 +480,7 @@ struct SentenceGate {
 
     // Retranslate the changed part in place. When there is a separate next
     // sentence, send it through normal speaker selection with its own range.
-    private func corrections(_ rest:Heard, source:Heard) -> [Heard] {
+    private mutating func corrections(_ rest:Heard, source:Heard) -> [Heard] {
         guard rest.replacing > 0 else { return [rest] }
         let tokenizer = NLTokenizer(unit:.sentence)
         tokenizer.setLanguage(NLLanguage(rawValue:String(rest.language.prefix(2))))
