@@ -4,9 +4,13 @@ set -euo pipefail
 cd "${0:A:h}"
 limit=${1:-100}
 [[ "$limit" == <1-100> ]] || { echo "Usage: ./test-video-study.sh [1..100]" >&2; exit 2; }
-mkdir -p build/video-study
-[[ -x build/VoiceKit/MacOS/SpeakerID && -x build/VoiceKit/MacOS/Turns && build/VoiceKit/MacOS/Turns -nt Voice/Turns.cpp ]] || ./voice-build.sh
-swiftc -O -swift-version 5 -target arm64-apple-macos26.0 Sources/{Audio,Microphone,Listening,Speaker,CaptionLayout,Subtitle,Kokoro}.swift Tests/VideoStudy/Measure.swift -o build/Measure
-python3 -B Tests/VideoStudy/prepare.py build/video-study --count "$limit"
-python3 -B Tests/VideoStudy/evaluate.py build/video-study --count "$limit"
-python3 -B Tests/VideoStudy/report.py build/video-study build/video-study/results.csv
+folder=${RELAY_STUDY_DIR:-build/video-study}
+mkdir -p "$folder"
+[[ -x build/VoiceKit/MacOS/Separate && build/VoiceKit/MacOS/Separate -nt Voice/Separate.cpp && -x build/VoiceKit/MacOS/SpeakerID && -x build/VoiceKit/MacOS/Turns && build/VoiceKit/MacOS/Turns -nt Voice/Turns.cpp ]] || ./voice-build.sh
+swiftc -O -swift-version 5 -target arm64-apple-macos26.0 Sources/{Audio,Microphone,Listening,Separation,Speaker,CaptionLayout,Subtitle,Kokoro}.swift Tests/VideoStudy/Measure.swift -o build/Measure
+python3 -B Tests/VideoStudy/prepare.py "$folder" --count "$limit"
+python3 -B Tests/VideoStudy/evaluate.py "$folder" --count "$limit"
+python3 -B Tests/VideoStudy/report.py "$folder" "$folder/results.csv"
+if (( limit == 100 )); then
+    python3 -B Tests/VideoStudy/verify.py "$folder/results.csv"
+fi

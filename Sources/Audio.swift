@@ -58,6 +58,19 @@ final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
             self.turns = nil
         }
     }
+    func acceptSeparated(_ samples:[Int16]) throws {
+        try queue.sync {
+            for offset in stride(from:0,to:samples.count,by:1280) {
+                let length = min(samples.count-offset,1280)
+                guard let pcm = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:UInt32(length)),
+                      let ptr = pcm.int16ChannelData?[0] else { throw Problem("분리된 음성을 처리할 수 없어요.") }
+                pcm.frameLength = pcm.frameCapacity
+                samples.withUnsafeBufferPointer { ptr.update(from:$0.baseAddress!+offset,count:length) }
+                languageWindow?.append(pcm)
+                pushCaption(pcm)
+            }
+        }
+    }
     private func pushCaption(_ buffer: AVAudioPCMBuffer) {
         guard let turns else {
             pipe.continuation.yield(AnalyzerInput(buffer:buffer))

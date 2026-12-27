@@ -1,0 +1,90 @@
+--- a/Sources/Separation.swift
++++ b/Sources/Separation.swift
+@@ -14,5 +14,4 @@
+     private var last: [[Float]]?
+     private var running = false
+-    private var verifier: AudioModel?
+
+     struct Output: Sendable {
+@@ -31,6 +30,4 @@
+     func stop() {
+         model.stop()
+-        verifier?.stop()
+-        verifier = nil
+         running = false
+         last = nil
+@@ -51,44 +48,14 @@
+         let ea = energy(a), eb = energy(b)
+         guard min(ea,eb) > 0.086*max(ea,eb), min(ea,eb) > Float(end-start)*0.000006,
+-              abs(similarity(a,b)) < 0.20 else { return false }
++              abs(similarity(a,b)) < 0.40 else { return false }
+         // Require more than one transient and reject two successive solo
+         // speakers that the network assigned to different output streams.
+-        var count = 0, coactivity:Float = 0
++        var count = 0
+         for i in stride(from:0,to:a.count,by:320) where i+320 <= a.count {
+             let range = i..<(i+320)
+             let left = vDSP.dot(a[range],a[range]), right = vDSP.dot(b[range],b[range])
+-            coactivity += sqrt(left*right)
+             if min(left,right) > max(0.0016,0.025*max(left,right)) { count += 1 }
+         }
+-        // A nearly alternating pair with identical waveform detail is often
+-        // a single source split into syllables or a delayed room reflection.
+-        if coactivity < 0.27*sqrt(ea*eb) && abs(similarity(a,b)) > 0.08 { return false }
+         return count >= 12
+-    }
+-    // The same person can leak into both neural estimates. Compare two
+-    // ephemeral CAM++ embeddings, without updating the meeting's speaker IDs.
+-    private func distinct(_ a:[Int16], _ b:[Int16]) -> Bool {
+-        do {
+-            if verifier == nil {
+-                let worker = AudioModel()
+-                try worker.start("SpeakerID")
+-                verifier = worker
+-            }
+-            guard let verifier else { return false }
+-            func signature(_ pcm:[Int16]) throws -> [Float] {
+-                try verifier.send(pcm.withUnsafeBytes { Data($0) })
+-                let count = try verifier.read(4,timeout:1500).withUnsafeBytes {
+-                    Int($0.loadUnaligned(as:UInt32.self))
+-                }
+-                guard (1...4096).contains(count) else { throw Problem("화자 특징을 확인할 수 없어요.") }
+-                return try verifier.read(count*4,timeout:500).withUnsafeBytes { Array($0.bindMemory(to:Float.self)) }
+-            }
+-            let left = try signature(a), right = try signature(b)
+-            return left.count == right.count && Self.similarity(left,right) < 0.51
+-        } catch {
+-            verifier?.stop()
+-            verifier = nil
+-            return false
+-        }
+     }
+     private static func pcm(_ x:[Float]) -> [Int16] {
+@@ -124,17 +91,15 @@
+         }
+         if swap { Swift.swap(&a,&b) }
+-        if Self.audibleTogether(a,b,start:n,end:end) {
+-            let left = Self.pcm(Array(a[n..<end])), right = Self.pcm(Array(b[n..<end]))
+-            if distinct(left,right) {
+-                last = [Array(a[end-n..<end]),Array(b[end-n..<end])]
+-                return Output(first:left,second:right,overlap:true)
+-            }
++        let both = Self.audibleTogether(a,b,start:n,end:end)
++        let primary = Self.energy(Array(a[n..<end])) >= Self.energy(Array(b[n..<end]))
++        if !both {
++            // Preserve the original unmodified waveform for single talk.
++            let zeros = [Float](repeating:0,count:mix.count)
++            a = primary ? mix : zeros
++            b = primary ? zeros : mix
+         }
+-        let primary = Self.energy(Array(a[n..<end])) >= Self.energy(Array(b[n..<end]))
+-        // Keep single talk bit-exact, including uncertain splits.
+-        let tail = Array(mix[end-n..<end])
+-        let zeros = [Float](repeating:0,count:n)
+-        last = primary ? [tail,zeros] : [zeros,tail]
+-        return Output(first:primary ? audio : silent,second:primary ? silent : audio,overlap:false)
++        last = [Array(a[end-n..<end]),Array(b[end-n..<end])]
++        return Output(first:both ? Self.pcm(Array(a[n..<end])) : (primary ? audio : silent),
++                      second:both ? Self.pcm(Array(b[n..<end])) : (primary ? silent : audio),overlap:both)
+     }
+ }

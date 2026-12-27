@@ -92,6 +92,21 @@ def visual(row,folder):
     tmp.replace(target)
 
 
+def companions():
+    # A fixed permutation of the original 100 files. Never use the paired
+    # signal for the ASR timing update. No self-pair or same-course pair.
+    root = Path(__file__).resolve().parents[2]
+    with (root/"docs"/"youtube-100.csv").open(encoding="utf-8-sig") as file:
+        rows = list(csv.DictReader(file))
+    other = rows[14:] + rows[:14]
+    for i,row in enumerate(rows):
+        if row["course"] == other[i]["course"]:
+            j = next(j for j,b in enumerate(other)
+                     if row["course"] != b["course"] and rows[j]["course"] != other[i]["course"])
+            other[i],other[j] = other[j],other[i]
+    return {a["video"]:b for a,b in zip(rows,other)}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("folder",type=Path)
@@ -109,9 +124,13 @@ def main():
     done = len(journal.read_text().splitlines()) if journal.exists() else 0
     if done > args.count or done > len(entries):
         raise ValueError("Cannot truncate an existing study. Use a larger count or a fresh folder.")
+    paired = companions()
     for i, row in enumerate(rows[:args.count]):
         if i >= done:
             visual(row,args.folder)
+            partner = paired[row["video"]]
+            if not (args.folder/"samples"/(partner["video"]+".pcm")).exists():
+                load(partner,args.folder)
         if i < len(entries):
             entry = entries[i]
             if (entry["id"],entry["page"],entry["t"],entry["duration"]) != (

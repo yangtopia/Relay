@@ -1,0 +1,46 @@
+version,command,exit_code
+0.7.0,./test-endpoints.sh,0
+0.7.0,./test-latency.sh --twice,0
+0.7.0,./test-latency.sh --ja --twice,0
+0.7.0,./test-replay.sh,0
+0.7.0,./test-languages.sh --sentence,0
+0.7.0,./test-languages.sh,0
+0.7.0,./test-sentences.sh --translate,0
+0.7.0,./test-caption-latency.sh,0
+0.7.0,./test-pipeline.sh --silent-loop,0
+0.7.0,./test-mic-reconnect.sh,0
+0.7.0,./test-speakers.sh,0
+0.7.0,./test-voices.sh,0
+0.7.0,./test-captions.sh,0
+0.7.0,./test-tray.sh,0
+0.8.0,./test-endpoints.sh,0
+0.8.0,./test-latency.sh --twice,0
+0.8.0,./test-latency.sh --ja --twice,0
+0.8.0,./test-replay.sh,0
+0.8.0,./test-languages.sh --sentence,0
+0.8.0,./test-languages.sh,0
+0.8.0,./test-sentences.sh --translate,0
+0.8.0,./test-caption-latency.sh,0
+0.8.0,./test-pipeline.sh --silent-loop,0
+0.8.0,./test-mic-reconnect.sh,0
+0.8.0,./test-speakers.sh,0
+0.8.0,./test-voices.sh,0
+0.8.0,./test-captions.sh,0
+0.8.0,./test-tray.sh,0
+1.0.0,./test-sentences.sh --translate,0
+1.0.0,./test-overlap.sh --auto,0
+1.0.0,./test-overlap.sh,0
+1.0.0,./test-overlap.sh --coreml,0
+1.0.0,./test-endpoints.sh,0
+1.0.0,./test-latency.sh --twice,0
+1.0.0,./test-latency.sh --ja --twice,0
+1.0.0,./test-replay.sh,0
+1.0.0,./test-languages.sh --sentence,0
+1.0.0,./test-languages.sh,0
+1.0.0,./test-caption-latency.sh,0
+1.0.0,./test-pipeline.sh --silent-loop,0
+1.0.0,./test-mic-reconnect.sh,0
+1.0.0,./test-speakers.sh,0
+1.0.0,./test-voices.sh,0
+1.0.0,./test-captions.sh,0
+1.0.0,./test-tray.sh,0

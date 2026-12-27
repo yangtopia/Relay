@@ -13,5 +13,5 @@ make_sample Samantha a2 'I would like to share my screen.'
 make_sample Daniel b2 'When does the next meeting start?'
 make_sample Moira c2 'Can you hear me clearly?'
 ffmpeg -loglevel error -y -f lavfi -i anullsrc=sample_rate=16000:channel_layout=mono -t 1.5 build/group-quiet.wav
-swiftc -swift-version 5 -target arm64-apple-macos26.0 Sources/{Audio,Microphone,Listening,Speaker,CaptionLayout,Subtitle,Kokoro}.swift Tests/VoiceGroups.swift -o build/VoiceGroups
+swiftc -swift-version 5 -target arm64-apple-macos26.0 Sources/{Audio,Microphone,Listening,Separation,Speaker,CaptionLayout,Subtitle,Kokoro}.swift Tests/VoiceGroups.swift -o build/VoiceGroups
 NSUnbufferedIO=YES build/VoiceGroups

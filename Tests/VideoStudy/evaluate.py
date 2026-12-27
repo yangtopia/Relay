@@ -9,6 +9,8 @@ import re
 import subprocess
 import time
 
+from prepare import companions
+
 DIM = 5
 FEATURES = ["word_fraction", "syllable_fraction", "internal_pauses", "start_offset", "end_offset"]
 BOUNDS = [(-0.30, 0.80), (-0.30, 0.80), (-0.20, 0.35), (-0.30, 0.35), (-0.40, 0.25)]
@@ -82,7 +84,11 @@ def step(stats, before, n):
 def assess(m, wav, before, n, exe, pace):
     assert hashlib.sha256(wav.read_bytes()).hexdigest() == m["hash"]
     reference = [{"text": t, "end": end-m["t"]} for start, end, t in m["cues"]]
-    request = {"weights": before, "pace": pace, "cues": reference}
+    partner = companions()[m["id"]]
+    other = wav.parent/(partner["video"]+".pcm")
+    if hashlib.sha256(other.read_bytes()).hexdigest() != partner["pcm_sha256"]:
+        raise ValueError("Paired speech sample changed")
+    request = {"weights": before, "pace": pace, "cues": reference, "peer":str(other)}
     proc = subprocess.run([exe, str(wav)], input=json.dumps(request), capture_output=True,
                           text=True, timeout=125)
     if proc.returncode:
@@ -117,6 +123,9 @@ def assess(m, wav, before, n, exe, pace):
         if pts:
             report[key+"_original_ms"] = measure(pts,zero)["mae_ms"]
             report[key+"_unseen_ms"] = measure(pts,before)["mae_ms"]
+    report["partner"] = partner["video"]
+    for key in ["mixBlocks","soloBlocks","gainDB","splitMS"]:
+        report[key] = stats[key]
     report["finished"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds")
     # For local diagnostic comparisons only. No text, media or word sequences.
     features = {k:stats[k] for k in ["cues","clock"]}

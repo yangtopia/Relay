@@ -33,10 +33,11 @@ final class LanguageWindow: @unchecked Sendable {
 final class AudioModel {
     private let task = Process()
     private let input = Pipe(), output = Pipe()
-    func start(_ name:String) throws {
+    func start(_ name:String,arguments:[String] = []) throws {
         let bundle = Bundle.main.bundleURL
         let kit = bundle.pathExtension == "app" ? bundle.appendingPathComponent("Contents")
             : URL(fileURLWithPath:CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("VoiceKit")
+        task.arguments = arguments
         task.executableURL = kit.appendingPathComponent("MacOS/" + name)
         task.currentDirectoryURL = kit.appendingPathComponent("Resources")
         task.standardInput = input
@@ -197,6 +198,7 @@ struct Heard {
     var end: Double { range.end.seconds }
     // Number of previously displayed pieces of this same ASR range to revise.
     // A later sentence is always a separate event, even after a correction.
+    var lane = 0
     var replacing = 0
     struct WordEnd {
         let letters: Int
@@ -606,6 +608,33 @@ struct MicTranscript {
         })
     }
 
+    // Keep each lane's timing, pending translation and finalization separate.
+    // A batch always contains hypotheses from exactly one input lane.
+    func receivePair(_ feeds:[Feed], locale:Locale, language:String, bilingual:Bool) {
+        precondition(feeds.count == 2)
+        var live = feeds.count
+        for (index,input) in feeds.enumerated() {
+            let child = SpeechBatches()
+            child.receive(input,locale:locale,language:language,bilingual:bilingual)
+            readers.append(Task {
+                defer { child.stop() }
+                do {
+                    for try await batch in child.stream.stream {
+                        try Task.checkCancellation()
+                        let tagged = batch.map { row in
+                            var item = row
+                            item.lane = index
+                            return item
+                        }
+                        stream.continuation.yield(tagged)
+                    }
+                    live -= 1
+                    if live == 0 { stream.continuation.finish() }
+                } catch { stream.continuation.finish(throwing:error) }
+            })
+        }
+    }
+
     func receive(_ feed:Feed, locale:Locale, language:String, bilingual:Bool) {
         self.bilingual = bilingual
         let turns = feed.captionTurns(bilingual:bilingual)
@@ -706,18 +735,23 @@ struct LanguageRouter {
         var result = [Heard]()
         for var value in batch where value.language == language {
             let switching = selected != language
-            let sameRange = !switching && value.range.start.seconds == lastStart
+            let sameStart = value.range.start.seconds == lastStart
+            let sameRange = !switching && sameStart
+            // Both recognizers can report the same open interval in different
+            // batches. A language correction must keep that interval's start.
+            let correcting = switching && sameStart && !lastFinal && hint == language
+            if selected == nil && hint == "ja" && japanese == nil && !value.final { continue }
             // Speech can move the end back more than 450 ms when it splits a
             // partial into two sentences. Keep the first sentence's final,
             // but never reopen an already closed interval.
             if sameRange && lastFinal { continue }
-            if value.end < lastEnd - 0.45 && !(sameRange && value.final) { continue }
+            if value.end < lastEnd - 0.45 && !((sameRange || correcting) && value.final) { continue }
             if switching {
-                if selected != nil && (value.end <= lastEnd + 0.12 || value.end < end - 0.5) { continue }
+                if !correcting && selected != nil && (value.end <= lastEnd + 0.12 || value.end < end - 0.5) { continue }
                 skip = ""
                 // Trim only speech covered by the previous lane. A tentative
                 // result extending into the new turn can include its opening.
-                if selected != nil, let old = previous[language], !old.final,
+                if !correcting, selected != nil, let old = previous[language], !old.final,
                    old.range.start == value.range.start, old.end <= lastEnd + 0.12,
                    old.range.start.seconds < lastEnd {
                     var prefix = value.text.commonPrefix(with:old.text)
@@ -727,7 +761,7 @@ struct LanguageRouter {
                     }
                     skip = prefix
                 }
-                if language == "ja", selected != nil,
+                if !correcting, language == "ja", selected != nil,
                    let start = value.text.unicodeScalars.firstIndex(where: { (0x3040...0x30ff).contains($0.value) || (0x4e00...0x9fff).contains($0.value) }) {
                     let prefix = String(value.text[..<start])
                     if prefix.count > skip.count { skip = prefix }

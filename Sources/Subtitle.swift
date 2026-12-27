@@ -490,6 +490,13 @@ struct Balloon: Equatable {
     private let panel: NSPanel
     private let view = CaptionView()
     private var timer: Task<Void,Never>?
+    private var column:Int?
+    func setColumn(_ value:Int?) { column = value }
+    static func region(_ rect:CGRect, column:Int?) -> CGRect {
+        guard let column else { return rect }
+        let w = floor(rect.width/2)
+        return CGRect(x:rect.minX+(column==1 ? w:0),y:rect.minY,width:w,height:rect.height)
+    }
     init(panel supplied: NSPanel? = nil) {
         let panel = supplied ?? NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         self.panel = panel
@@ -528,14 +535,14 @@ struct Balloon: Equatable {
               outgoingID:Int? = nil, activeID:Int? = nil) {
         guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
               let screen = target ?? NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
-        let rect = screen.visibleFrame
+        let rect = Self.region(screen.visibleFrame,column:column)
         let width = floor(rect.width * 0.90)
         let frame = NSRect(x:floor(rect.midX - width/2), y:rect.minY + 60,
                            width:width, height:max(1,rect.height - 80))
         if panel.frame != frame { panel.setFrame(frame,display:false,animate:false) }
         // The overlay leaves unequal margins for the Dock and menu bar.
         // Center the untracked balloon on the actual display.
-        let center = CGPoint(x:screen.frame.midX,y:screen.frame.midY)
+        let center = CGPoint(x:column == nil ? screen.frame.midX : rect.midX,y:screen.frame.midY)
         view.screenCenter = view.convert(panel.convertPoint(fromScreen:center),from:nil)
         setOpacity(UserDefaults.standard.object(forKey:"captionOpacity") as? Double ?? CaptionView.defaultOpacity)
         view.selectSpeaker(activeID)

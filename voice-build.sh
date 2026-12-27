@@ -17,3 +17,6 @@ cp build/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx "$root/Reso
 
 clang++ -std=c++17 -O3 -DACCELERATE_NEW_LAPACK -framework Accelerate -Ibuild/inference -Lbuild/engine/lib -lonnxruntime -Wl,-rpath,@executable_path/../Frameworks Voice/Turns.cpp -o "$root/MacOS/Turns"
 cp build/inference/{silero,smart-turn}.onnx "$root/Resources/"
+
+clang++ -std=c++17 -O3 -DACCELERATE_NEW_LAPACK -framework Accelerate -Ibuild/inference -Lbuild/engine/lib -lonnxruntime -Wl,-rpath,@executable_path/../Frameworks Voice/Separate.cpp -o "$root/MacOS/Separate"
+cp build/inference/tasnet.onnx "$root/Resources/"

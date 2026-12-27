@@ -118,16 +118,33 @@ struct ChannelView: View {
             Text("한국어").frame(width:80,alignment:.leading)
             Spacer()
             Button {
-                channel.overlay.show(channel.showPrevious ? "다들 잘 들리시나요? 그럼 회의를 시작하겠습니다." : "그럼 회의를 시작하겠습니다.",preview:true)
+                if channel.separate {
+                    channel.overlay.show("내일 회의는 몇 시에 시작하나요?",preview:true)
+                    channel.otherOverlay.show("오전 열 시에 시작해요.",preview:true)
+                } else {
+                    channel.overlay.show(channel.showPrevious ? "다들 잘 들리시나요? 그럼 회의를 시작하겠습니다." : "그럼 회의를 시작하겠습니다.",preview:true)
+                }
             } label: { Label("미리 보기",systemImage:"eye").frame(minWidth:78) }
             .accessibilityLabel("자막 미리 보기")
+        }
+        SettingRow("동시 발화") {
+            Toggle("두 음성 분리",isOn:$channel.separate)
+                .toggleStyle(.switch).controlSize(.small).disabled(channel.active)
+                .help("수신을 끄고 바꿀 수 있어요. 겹친 두 목소리를 2.5초씩 분리해 좌우에 표시합니다. 얼굴 추적은 쉽니다.")
+            if channel.separate {
+                Toggle("Core ML",isOn:$channel.useCoreML).controlSize(.small).disabled(channel.active)
+                    .help("지원되는 연산에 Core ML을 사용합니다. 기기에 따라 느려질 수 있습니다.")
+            }
+            Spacer()
+            Text(channel.separate ? "좌우 고정 · 2.5초 단위" : "겹치는 대화용 · 실험적 기능")
+                .font(.callout).foregroundStyle(.secondary)
         }
         SettingRow("표시 방식") {
             Picker("표시 방식",selection:$channel.bubbles) {
                 Text("하단 자막").tag(false)
                 Text("말풍선").tag(true)
             }.labelsHidden().pickerStyle(.segmented).frame(width:190,alignment:.leading).disabled(!channel.canChangeMode)
-            .help("말풍선은 화면에서 화자의 입 움직임을 분석합니다.")
+            .help(channel.separate ? "두 음성을 좌우 말풍선에 따로 표시합니다." : "말풍선은 화면에서 화자의 입 움직임을 분석합니다.")
             Spacer()
             Toggle("이전 문장 표시",isOn:$channel.showPrevious)
                 .toggleStyle(.switch).controlSize(.small)
@@ -146,11 +163,11 @@ struct ChannelView: View {
             Slider(value:channel.bubbles ? $bubbleSize : $size,in:18...42,step:2)
                 .accessibilityLabel(channel.bubbles ? "말풍선 글자 크기" : "하단 자막 글자 크기")
             value("\(Int(channel.bubbles ? bubbleSize : size)) pt")
-        }.onChange(of:channel.bubbles ? bubbleSize : size) { _, value in channel.overlay.setFontSize(value) }
+        }.onChange(of:channel.bubbles ? bubbleSize : size) { _, value in channel.overlay.setFontSize(value); channel.otherOverlay.setFontSize(value) }
         SettingRow("배경 불투명도") {
             Slider(value:$opacity,in:0...100,step:5).accessibilityLabel("자막 배경 불투명도")
             value("\(Int(opacity))%")
-        }.onChange(of:opacity) { _, value in channel.overlay.setOpacity(value) }
+        }.onChange(of:opacity) { _, value in channel.overlay.setOpacity(value); channel.otherOverlay.setOpacity(value) }
     }
 
     private func value(_ string:String) -> some View {

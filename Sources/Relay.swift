@@ -4,9 +4,34 @@ import ScreenCaptureKit
 import Translation
 import AVFoundation
 
+// Never apply a revision, language decision or translation cache hit to
+// another source, even when both sources use exactly the same clock.
+private final class TranscriptLane {
+    var router = LanguageRouter()
+    var sentences = SentenceGate()
+    var tail = JapaneseTail()
+    var sequence = CaptionSequence()
+    var lastLanguage = ""
+    var lastInput = ""
+    var lastOutput = ""
+}
+
 @MainActor final class Channel: ObservableObject {
     let mic: Bool
     let overlay = Subtitle()
+    let otherOverlay = Subtitle()
+    @Published var useCoreML = UserDefaults.standard.bool(forKey:"tryCoreML") {
+        didSet { if !mic { UserDefaults.standard.set(useCoreML,forKey:"tryCoreML") } }
+    }
+    @Published var separate = UserDefaults.standard.bool(forKey:"separateIncomingVoices") {
+        didSet {
+            guard !mic, oldValue != separate else { return }
+            UserDefaults.standard.set(separate,forKey:"separateIncomingVoices")
+            overlay.hide()
+            otherOverlay.hide()
+            overlay.setColumn(separate ? 0 : nil)
+        }
+    }
     // Only the language-pack consent UI belongs to the window. The running
     // translators and capture streams are owned by this channel.
     struct Download: Identifiable {
@@ -31,6 +56,7 @@ import AVFoundation
             guard !mic, oldValue != showPrevious else { return }
             UserDefaults.standard.set(showPrevious,forKey:"showPreviousSentence")
             overlay.setShowPrevious(showPrevious)
+            otherOverlay.setShowPrevious(showPrevious)
         }
     }
     @Published var bubbles = UserDefaults.standard.object(forKey:"speakerBubbles") as? Bool ?? true {
@@ -38,7 +64,8 @@ import AVFoundation
             guard !mic, oldValue != bubbles else { return }
             UserDefaults.standard.set(bubbles,forKey:"speakerBubbles")
             overlay.setBubbles(bubbles)
-            changeDisplayMode()
+            otherOverlay.setBubbles(bubbles)
+            if !separate { changeDisplayMode() }
         }
     }
     @Published private(set) var canChangeMode = true
@@ -65,11 +92,15 @@ import AVFoundation
                 settings.set(EnglishVoice.heart.rawValue,forKey:"englishVoice")
             }
         } else {
+            overlay.setColumn(separate ? 0 : nil)
+            otherOverlay.setColumn(1)
             if settings.object(forKey:"bubbleFontSize") == nil, let existing = settings.object(forKey:"size") {
                 settings.set(existing,forKey:"bubbleFontSize")
             }
             overlay.setBubbles(bubbles)
+            otherOverlay.setBubbles(bubbles)
             overlay.setShowPrevious(showPrevious)
+            otherOverlay.setShowPrevious(showPrevious)
         }
     }
     private var micState: MicConnection.State = .connecting
@@ -78,11 +109,12 @@ import AVFoundation
         if mic && sending && micState == .listening {
             return target == "ja" ? "일본어 합성 및 송신 중" : "영어 합성 및 송신 중"
         }
+        if !mic && separate { return "시스템 소리 듣는 중 · 두 음성 분리" }
         return mic ? micState.rawValue : (bubbles ? "시스템 소리 듣는 중 · 말풍선" : "시스템 소리 듣는 중 · 하단 자막")
     }
     private func makeFaces() -> FaceFeed? {
         speakers = nil
-        guard !mic && bubbles else { return nil }
+        guard !mic && bubbles && !separate else { return nil }
         let session = SpeakerSession(overlay:overlay)
         session.displayID = capture?.displayID
         speakers = session
@@ -136,6 +168,7 @@ import AVFoundation
         voice?.stop()
         voice = nil
         overlay.hide()
+        otherOverlay.hide()
         speakerNumber = nil
         status = "대기 중"
     }
@@ -219,11 +252,14 @@ import AVFoundation
                 let analyzer = mic ? SpeechAnalyzer(modules:[module]) : nil
                 let detector = automatic ? LanguageID() : nil
                 let canAnalyze = !mic && format.sampleRate == 16000 && format.commonFormat == .pcmFormatInt16 && format.channelCount == 1
-                let window = canAnalyze ? LanguageWindow() : nil
-                let voices = canAnalyze ? VoiceGroups() : nil
+                let pair = (!mic && separate) ? try SeparatedCapture(format:format,failed:feed.failed) : nil
+                let window = canAnalyze && pair == nil ? LanguageWindow() : nil
+                var splitting:Task<Void,Never>?
+                let voices = canAnalyze && pair == nil ? VoiceGroups() : nil
                 feed.languageWindow = window
                 let batches = SpeechBatches()
                 defer {
+                    splitting?.cancel()
                     feed.microphone?.cancel()
                     batches.stop()
                     Task {
@@ -238,6 +274,13 @@ import AVFoundation
                     batches.listen(module,language:language,microphone:true)
                     try await analyzer.start(inputSequence:feed.pipe.stream)
                     try await feed.startMicrophone(analyzer,replies:batches.replies)
+                } else if let pair {
+                    batches.receivePair(pair.inputs,locale:supported,language:automatic ? "en" : language,bilingual:automatic)
+                    setCaptionPauses = { enabled in
+                        for stream in pair.inputs { stream.captionPauses(enabled:enabled) }
+                    }
+                    setCaptionPauses?(sentenceFirst)
+                    splitting = try await pair.start(feed,coreML:useCoreML)
                 } else {
                     batches.receive(feed,locale:supported,language:automatic ? "en" : language,bilingual:automatic)
                     setCaptionPauses = { enabled in feed.captionPauses(enabled:enabled) }
@@ -272,31 +315,29 @@ import AVFoundation
                 speakers?.displayID = input.displayID
                 canChangeMode = true
                 status = listeningStatus
-                var router = LanguageRouter()
-                var sentences = SentenceGate()
-                var tail = JapaneseTail()
-                var sequence = CaptionSequence()
-                var lastLanguage = ""
-                var lastInput = ""
-                var lastOutput = ""
+                let lanes = [TranscriptLane(), TranscriptLane()]
                 for try await batch in batches.stream.stream {
                     try Task.checkCancellation()
+                    guard let index = batch.first?.lane, lanes.indices.contains(index) else { continue }
+                    let state = lanes[index]
+                    let panel = index == 0 ? overlay : otherOverlay
+                    let samples = pair?.inputs[index].languageWindow ?? window
                     let values: [Heard]
-                    if let detector, let window, let end = batch.map(\.end).max() {
+                    if let detector, let window = samples, let end = batch.map(\.end).max() {
                         let hint = try await detector.detect(window.window(at:end))
-                        values = router.route(batch,hint:hint)
+                        values = state.router.route(batch,hint:hint)
                     } else { values = batch }
                     let waitForSentence = !mic && sentenceFirst
-                    if !waitForSentence { sentences = SentenceGate() }
-                    let ready = waitForSentence ? values.flatMap { sentences.accept($0) } : values
+                    if !waitForSentence { state.sentences = SentenceGate() }
+                    let ready = waitForSentence ? values.flatMap { state.sentences.accept($0) } : values
                     for result in ready {
                         try Task.checkCancellation()
-                        let sameLanguage = result.language == lastLanguage
-                        if !sameLanguage { sequence = CaptionSequence(); tail = JapaneseTail() }
+                        let sameLanguage = result.language == state.lastLanguage
+                        if !sameLanguage { state.sequence = CaptionSequence(); state.tail = JapaneseTail() }
                         let japaneseInput = !mic && !waitForSentence && (result.language == "ja" || result.language == "ja_JP")
-                        let excerpt = japaneseInput ? tail.crop(result.text) : (text:result.text,rolled:false)
+                        let excerpt = japaneseInput ? state.tail.crop(result.text) : (text:result.text,rolled:false)
                         let line = excerpt.text
-                        if excerpt.rolled { sequence = CaptionSequence() }
+                        if excerpt.rolled { state.sequence = CaptionSequence() }
                         if automatic { detected = result.language == "ja" ? "일본어" : "영어" }
                         if !waitForSentence { original = line }
                         // Use the mouth track at speech time, before translation.
@@ -309,8 +350,8 @@ import AVFoundation
                         }
                         let translator = (result.language == "ja" ? secondary : nil) ?? primary
                         let output: String
-                        if !mic && sameLanguage && lastInput == line {
-                            output = lastOutput
+                        if !mic && sameLanguage && state.lastInput == line {
+                            output = state.lastOutput
                         } else {
                             let targetText = try await translator.translate(line).targetText
                             output = waitForSentence ? CaptionGaps.clean(targetText) : targetText
@@ -321,9 +362,9 @@ import AVFoundation
                             guard output.contains(where:{ $0.isLetter || $0.isNumber }) else { continue }
                             original = line
                         }
-                        lastLanguage = result.language
-                        lastInput = line
-                        lastOutput = output
+                        state.lastLanguage = result.language
+                        state.lastInput = line
+                        state.lastOutput = output
                         translated = output
                         if mic {
                             // MicTranscript has already accepted a distinct audio
@@ -336,11 +377,11 @@ import AVFoundation
                             }
                         } else if result.replacing > 0 {
                             if let speakers { speakers.correct(output,replacing:result.replacing) }
-                            else { overlay.correct(output,replacing:result.replacing) }
+                            else { panel.correct(output,replacing:result.replacing) }
                         } else {
-                            let revision = sequence.revision(for:result.range, final:result.final)
+                            let revision = state.sequence.revision(for:result.range, final:result.final)
                             if let speakers { speakers.show(output,revision:revision,end:result.end,voice:number,observed:observed) }
-                            else { overlay.show(output,revision:revision) }
+                            else { panel.show(output,revision:revision) }
                         }
                     }
                 }

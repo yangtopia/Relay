@@ -13,6 +13,7 @@ import Translation
         let weights:[Double]
         let cues:[Reference]
         let pace:Double
+        let peer:String
     }
     struct Point: Encodable {
         let x:CaptionTiming.Features
@@ -36,6 +37,10 @@ import Translation
         var speakerFrames = 0
         var voiceChecks = 0
         var voiceMatches = 0
+        var mixBlocks = 0
+        var soloBlocks = 0
+        var splitMS = 0.0
+        var gainDB = 0.0
         var clock = [Point]()
         var cues = [Point]()
     }
@@ -124,6 +129,55 @@ import Translation
         return result
     }
 
+    struct SplitStats: Sendable {
+        var mixed = 0, solo = 0, elapsed = 0.0, gain = 0.0
+    }
+    // Two consecutive hops. Resolve one permutation over the full five
+    // seconds so a swap in the middle hurts the score. Solo is a control,
+    // not a ground-truth claim that a recording contains only one speaker.
+    static func separation(_ audio:Data,_ peer:Data) async throws -> SplitStats {
+        func source(_ data:Data) -> [Float] {
+            let samples = data[192000..<352000].withUnsafeBytes { Array($0.bindMemory(to:Int16.self)) }
+            let values = vDSP.integerToFloatingPoint(samples,floatingPointType:Float.self)
+            return vDSP.divide(values,max(1,vDSP.rootMeanSquare(values)))
+        }
+        let a = source(audio), b = source(peer)
+        let mix = vDSP.add(a,b)
+        let scale = min(3000,30500/max(1,vDSP.maximumMagnitude(mix),vDSP.maximumMagnitude(a)))
+        func score(_ x:[Float],_ y:[Float]) -> Double {
+            let dot = Double(vDSP.dot(x,y))
+            let total = Double(vDSP.dot(x,x))*Double(vDSP.dot(y,y))
+            let r2 = min(0.999999,max(1e-6,dot*dot/max(1e-12,total)))
+            return 10*log10(r2/(1-r2))
+        }
+        var result = SplitStats()
+        for mixed in [true,false] {
+            let net = SpeechSeparator()
+            try await net.start()
+            var left = [Int16](), right = [Int16]()
+            let signal = vDSP.floatingPointToInteger(vDSP.multiply(scale,mixed ? mix : a),
+                                                    integerType:Int16.self,rounding:.towardNearestInteger)
+            let t = ProcessInfo.processInfo.systemUptime
+            for start in [0,40000] {
+                let output = try await net.separate(Array(signal[start..<(start+40000)]))
+                if output.overlap {
+                    if mixed { result.mixed += 1 } else { result.solo += 1 }
+                }
+                left += output.first
+                right += output.second
+            }
+            result.elapsed += (ProcessInfo.processInfo.systemUptime-t)*250
+            await net.stop()
+            if mixed {
+                let x = vDSP.integerToFloatingPoint(left,floatingPointType:Float.self)
+                let y = vDSP.integerToFloatingPoint(right,floatingPointType:Float.self)
+                result.gain = (max(score(a,x)+score(b,y),score(a,y)+score(b,x))
+                            - score(a,mix)-score(b,mix))/2
+            }
+        }
+        return result
+    }
+
     @MainActor static func main() async throws {
         let request = try JSONDecoder().decode(Input.self,from:FileHandle.standardInput.readDataToEndOfFile())
         guard request.weights.count == CaptionTiming.calibrated.count, request.pace > 0 else { throw Problem("invalid settings") }
@@ -132,6 +186,8 @@ import Translation
         let video = path.deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("video").appendingPathComponent(path.deletingPathExtension().lastPathComponent+".mp4")
         async let vision = inspect(video,audio:bytes)
+        let peer = try Data(contentsOf:URL(fileURLWithPath:request.peer))
+        async let mixing = separation(bytes,peer)
         let locale = Locale(identifier:"en_US")
         let module = SpeechTranscriber(locale:locale,preset:.timeIndexedProgressiveTranscription)
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith:[module]),
@@ -194,6 +250,11 @@ import Translation
         feed.finishCaptions()
         var result = try await reader.value
         guard probe.available && probe.frames > 0 else { throw Problem("Turn model unavailable") }
+        let split = try await mixing
+        result.mixBlocks = split.mixed
+        result.soloBlocks = split.solo
+        result.gainDB = split.gain
+        result.splitMS = split.elapsed
         let visual = try await vision
         result.frames = visual.frames
         result.faceFrames = visual.faces

@@ -19,6 +19,21 @@ import Translation
         let early = heard("Hello, the weather is beautiful",2)
         _ = router.route([early,heard("こんにちは",1.5,"ja")],hint:"ja")
         precondition(router.route([settled],hint:"en").map(\.text) == [phrase])
+        // The English recognizer can arrive first on the Japanese stream.
+        // A late language decision is a correction, not a second utterance.
+        let jpStart = heard("今日はとてもいい天",2.5,"ja")
+        let jpEnd = heard("今日はとてもいい天気ですね。",2.82,"ja",final:true)
+        for initialHint:String? in [nil, "en", "ja"] {
+            router = LanguageRouter()
+            let first = router.route([heard("You're w",2.5),jpStart],hint:initialHint)
+            if initialHint == "en" { precondition(first.first?.language == "en") }
+            precondition(router.route([jpEnd],hint:"ja").map(\.text) == [jpEnd.text])
+        }
+        router = LanguageRouter()
+        precondition(router.route([heard("You're w",2.5)],hint:"ja").isEmpty)
+        precondition(router.route([jpStart],hint:"ja").map(\.text) == [jpStart.text])
+        precondition(router.route([jpEnd],hint:"ja").map(\.text) == [jpEnd.text])
+        precondition(router.route([jpEnd],hint:"ja").isEmpty)
         print("PASS: shortened final and complete opening after automatic language switch")
         let cases = [
             ("en","Let's meet at three.","Let's meet at three."),

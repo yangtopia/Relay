@@ -2,7 +2,7 @@
 import csv
 import json
 from pathlib import Path
-from statistics import mean
+from statistics import mean, median
 import sys
 
 
@@ -20,6 +20,8 @@ def verify(path):
     base = read(Path(__file__).resolve().parents[2]/"docs"/"youtube-100.csv")
     rows = read(path)
     check(len(rows) == len(base) == 100,"incomplete study")
+    check(len({r["video"] for r in rows}) == len({r["pcm_sha256"] for r in rows}) == 100,
+          "duplicate sample")
     before = [0.0]*5
     for row, old in zip(rows,base):
         for key in ["round","video","page","start","seconds","pcm_sha256"]:
@@ -41,6 +43,24 @@ def verify(path):
     if "frames" in rows[0]:
         check(total("frames")==4000 and total("faceFrames")>0 and total("speakerFrames")>0,"vision unavailable")
         check(total("voiceChecks")>0,"speaker embedding unavailable")
+    if "partner" in rows[0]:
+        import math
+        courses = {row["video"]:row["course"] for row in rows}
+        check(set(row["partner"] for row in rows) == set(courses),"missing comparison")
+        check(all(row["course"] != courses[row["partner"]] for row in rows),"same-course mix")
+        from prepare import companions
+        mapping = companions()
+        for row in rows:
+            check(mapping[row["video"]]["video"] == row["partner"], "changed mixture")
+            check(all(0 <= int(row[k]) <= 2 for k in ("mixBlocks","soloBlocks")), "invalid block count")
+        gains = [float(row["gainDB"]) for row in rows]
+        times = [float(row["splitMS"]) for row in rows]
+        check(all(math.isfinite(x) for x in gains+times),"invalid separation result")
+        check(median(gains)>0 and median(times)<2500,"review separation quality or speed")
+        check(total("mixBlocks") > total("soloBlocks"),"control split as often as mixture")
+        print("split blocks",total("mixBlocks"),"controls",total("soloBlocks"))
+        print("gain dB mean / median / positive",mean(gains),median(gains),sum(g>0 for g in gains))
+        print("ms median / p95",median(times),sorted(times)[94])
     print("PASS 100 unique reference clips, ordered updates, source alignment and frozen timing")
     for k in ["captions","korean","gaps","edits","asr_edits","turnChecks","earlyEnds","boundaries",
               "frames","faceFrames","multiFrames","speakerFrames","voiceChecks","voiceMatches"]:
