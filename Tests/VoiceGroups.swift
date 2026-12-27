@@ -2,7 +2,25 @@ import AVFoundation
 import Speech
 
 @main struct VoiceGroupTest {
+    static func checkWindows() {
+        // Two temporally disjoint turns can reuse the same local slot.
+        // Never collect samples from a previous finalized utterance.
+        var frames = [Float](repeating:0,count:7*175)
+        for i in 0..<175 { frames[i*7 + (i<60 ? 4 : 1)] = 1 }
+        let mask = SpeechActivity.Window(frames:frames,samples:48_000)
+        precondition(mask.overlap(tail:48_000).seconds > 1)
+        precondition(mask.overlap(tail:16_000).seconds == 0)
+        precondition(mask.dominant(ending:48_000) == 0)
+        precondition(mask.dominant(ending:15_000) == nil)
+        let pcm = Data(repeating:1,count:64_000)+Data(repeating:2,count:32_000)
+        let clean = mask.isolated(pcm,speaker:0,fromSample:32_000)
+        precondition(clean != nil && clean!.allSatisfy { $0==2 })
+        precondition(mask.isolated(pcm,speaker:1,fromSample:0) == nil)
+        print("PASS: no overlap or speaker carryover from older samples")
+    }
+
     static func main() async throws {
+        checkWindows()
         let detector = VoiceGroups()
         try await detector.start()
         let window = LanguageWindow()

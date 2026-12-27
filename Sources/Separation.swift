@@ -14,6 +14,9 @@ actor SpeechSeparator {
     private var last: [[Float]]?
     private var running = false
     private var verifier: AudioModel?
+    private let activity = SpeechActivity()
+    private var history = Data()
+    private var singleLane = 0
 
     struct Output: Sendable {
         let first:[Int16]
@@ -32,6 +35,9 @@ actor SpeechSeparator {
         model.stop()
         verifier?.stop()
         verifier = nil
+        activity.stop()
+        history = Data()
+        singleLane = 0
         running = false
         last = nil
         prefix = [Int16](repeating:0,count:Self.context)
@@ -46,11 +52,15 @@ actor SpeechSeparator {
         guard power.isFinite, power > 1e-12 else { return [Float](repeating:0,count:mix.count) }
         return vDSP.multiply(vDSP.dot(source,mix)/power,source)
     }
-    private static func audibleTogether(_ x:[Float],_ y:[Float],start:Int,end:Int) -> Bool {
+    private static func audibleTogether(_ x:[Float],_ y:[Float],start:Int,end:Int,confirmed:Bool) -> Bool {
         let a = Array(x[start..<end]), b = Array(y[start..<end])
         let ea = energy(a), eb = energy(b)
-        guard min(ea,eb) > 0.086*max(ea,eb), min(ea,eb) > Float(end-start)*0.000006,
-              abs(similarity(a,b)) < 0.20 else { return false }
+        // A brief or quiet interruption can be far below the main speaker
+        // in energy. Demand stronger acoustic evidence without segmentation.
+        let ratio:Float = confirmed ? 0.008 : 0.086
+        let correlation = abs(similarity(a,b))
+        guard min(ea,eb) > ratio*max(ea,eb), min(ea,eb) > Float(end-start)*0.000003,
+              correlation < (confirmed ? 0.42 : 0.20) else { return false }
         // Require more than one transient and reject two successive solo
         // speakers that the network assigned to different output streams.
         var count = 0, coactivity:Float = 0
@@ -62,12 +72,12 @@ actor SpeechSeparator {
         }
         // A nearly alternating pair with identical waveform detail is often
         // a single source split into syllables or a delayed room reflection.
-        if coactivity < 0.27*sqrt(ea*eb) && abs(similarity(a,b)) > 0.08 { return false }
-        return count >= 12
+        if !confirmed && coactivity < 0.27*sqrt(ea*eb) && correlation > 0.08 { return false }
+        return count >= (confirmed ? 6 : 12)
     }
     // The same person can leak into both neural estimates. Compare two
     // ephemeral CAM++ embeddings, without updating the meeting's speaker IDs.
-    private func distinct(_ a:[Int16], _ b:[Int16]) -> Bool {
+    private func distinct(_ a:[Int16], _ b:[Int16], confirmed:Bool) -> Bool {
         do {
             if verifier == nil {
                 let worker = AudioModel()
@@ -84,7 +94,7 @@ actor SpeechSeparator {
                 return try verifier.read(count*4,timeout:500).withUnsafeBytes { Array($0.bindMemory(to:Float.self)) }
             }
             let left = try signature(a), right = try signature(b)
-            return left.count == right.count && Self.similarity(left,right) < 0.51
+            return left.count == right.count && Self.similarity(left,right) < (confirmed ? 0.74 : 0.51)
         } catch {
             verifier?.stop()
             verifier = nil
@@ -97,15 +107,35 @@ actor SpeechSeparator {
     }
     func separate(_ audio:[Int16]) throws -> Output {
         guard running, !audio.isEmpty, audio.count <= Self.hop else { throw Problem("음성 분리 입력을 확인하세요.") }
+        let initial = history.isEmpty
+        history.append(audio.withUnsafeBytes { Data($0) })
+        if history.count>320_000 { history=Data(history.suffix(320_000)) }
         let pad = Self.hop-audio.count
         let full = prefix + audio + [Int16](repeating:0,count:pad)
         prefix = Array((prefix+audio).suffix(Self.context))
         let mix = vDSP.divide(vDSP.integerToFloatingPoint(full,floatingPointType:Float.self),32768)
         let n = Self.context, end = n+audio.count
         let silent = [Int16](repeating:0,count:audio.count)
+        func direct() -> Output {
+            let tail = Array(mix[end-n..<end])
+            let zeros = [Float](repeating:0,count:n)
+            last = singleLane==0 ? [tail,zeros] : [zeros,tail]
+            return Output(first:singleLane==0 ? audio : silent,
+                          second:singleLane==1 ? audio : silent,overlap:false)
+        }
         if vDSP.maximumMagnitude(mix) < 0.001 {
             last = nil
+            singleLane = 0
             return Output(first:audio,second:silent,overlap:false)
+        }
+        try Task.checkCancellation()
+        let mask = activity.analyze(history)
+        let evidence = mask?.overlap(tail:audio.count)
+        let confirmed = (evidence?.seconds ?? 0) >= 0.24
+        // With no history a continuously overlapping pair can sound like
+        // one voice. Keep the original first-block probe and outage fallback.
+        if !initial, let evidence, !confirmed && (evidence.seconds < 0.05 || evidence.peak < 0.10) {
+            return direct()
         }
         try Task.checkCancellation()
         try model.send(full.withUnsafeBytes { Data($0) })
@@ -123,19 +153,15 @@ actor SpeechSeparator {
             if max(same,flipped)>0.48 && abs(same-flipped)>0.22 { swap = flipped>same }
         }
         if swap { Swift.swap(&a,&b) }
-        if Self.audibleTogether(a,b,start:n,end:end) {
+        singleLane = Self.energy(Array(a[n..<end])) >= Self.energy(Array(b[n..<end])) ? 0 : 1
+        if Self.audibleTogether(a,b,start:n,end:end,confirmed:confirmed) {
             let left = Self.pcm(Array(a[n..<end])), right = Self.pcm(Array(b[n..<end]))
-            if distinct(left,right) {
+            if distinct(left,right,confirmed:confirmed) {
                 last = [Array(a[end-n..<end]),Array(b[end-n..<end])]
                 return Output(first:left,second:right,overlap:true)
             }
         }
-        let primary = Self.energy(Array(a[n..<end])) >= Self.energy(Array(b[n..<end]))
-        // Keep single talk bit-exact, including uncertain splits.
-        let tail = Array(mix[end-n..<end])
-        let zeros = [Float](repeating:0,count:n)
-        last = primary ? [tail,zeros] : [zeros,tail]
-        return Output(first:primary ? audio : silent,second:primary ? silent : audio,overlap:false)
+        return direct()
     }
 }
 

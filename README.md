@@ -4,7 +4,7 @@
 
 마이크를 선택할 수 있는 통화 앱에서는 **내가 한국어로 말하면 상대방이 영어 또는 일본어로 듣습니다.** 두 기능은 따로 켜고 끌 수 있습니다.
 
-**[Mac용 Relay 1.0.0 다운로드](https://github.com/yangtopia/Relay/releases/download/v1.0.0/Relay-1.0.0-arm64.zip)**　·　[최신 버전](https://github.com/yangtopia/Relay/releases/latest)　·　[Google Meet 설정](#google-meet-설정)　·　[문제 해결](docs/support.md)
+**[Mac용 Relay 1.0.1 다운로드](https://github.com/yangtopia/Relay/releases/download/v1.0.1/Relay-1.0.1-arm64.zip)**　·　[최신 버전](https://github.com/yangtopia/Relay/releases/latest)　·　[Google Meet 설정](#google-meet-설정)　·　[문제 해결](docs/support.md)
 
 **Apple Silicon · macOS 26 이상 · 무료 · 한국어 UI**
 
@@ -61,7 +61,9 @@ Relay는 macOS가 캡처할 수 있는 시스템 소리를 번역해 화면 위�
 
 이 기능은 기본으로 꺼져 있습니다. 소리를 2.5초씩 모아 분석해 추가 대기 시간이 생깁니다. 분리 중에는 하단 자막과 말풍선 모두 화면 좌우에 고정되며 얼굴 추적은 쉽니다. 목소리가 비슷하거나 긴 쉼이 있으면 자막이 합쳐지거나 좌우가 바뀔 수 있습니다. 마이크 통역은 별도로 동작합니다.
 
-[버전별 100회 검사 결과와 한계](docs/validation/README.md) · [시스템 자막 설정 도움말](docs/support.md)
+1.0.1부터는 여러 사람이 빠르게 말을 주고받을 때 각자 혼자 말한 부분을 골라 목소리를 비교합니다. 두 음성 분리를 켜면 겹친 시간이 충분한지 판단해 짧게 끼어드는 목소리도 분리 대상에 넣습니다.
+
+[인터뷰·토론 100개 비교 결과](docs/dialogue/README.md) · [이전 강의 영상 검사](docs/validation/README.md) · [시스템 자막 설정 도움말](docs/support.md)
 
 ## 메뉴 막대에서 제어하기
 

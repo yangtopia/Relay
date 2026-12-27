@@ -49,8 +49,8 @@ final class AudioModel {
         try? input.fileHandleForWriting.close()
         if task.isRunning { task.terminate() }
     }
-    func send(_ data:Data) throws {
-        guard !data.isEmpty, data.count <= 96000, data.count.isMultiple(of:2) else {
+    func send(_ data:Data,limit:Int = 96_000) throws {
+        guard !data.isEmpty, data.count <= limit, data.count.isMultiple(of:2) else {
             throw Problem("분석할 음성 구간이 올바르지 않아요.")
         }
         var n = UInt32(data.count/2).littleEndian
@@ -93,8 +93,10 @@ actor VoiceGroups {
     private struct Group {
         var center: [Float]
         var face: Int?
+        var provisional: Bool
     }
     private let model = AudioModel()
+    private let activity = SpeechActivity()
     private var active = false
     private var groups: [Group] = []
     private var lastEnd = -Double.infinity
@@ -109,6 +111,11 @@ actor VoiceGroups {
     func stop() {
         active = false
         groups.removeAll()
+        lastEnd = -Double.infinity
+        lastSpeaker = nil
+        lastFace = nil
+        lastUpdate = -Double.infinity
+        activity.stop()
         model.stop()
     }
     private func unit(_ vector: [Float]) -> [Float]? {
@@ -145,31 +152,58 @@ actor VoiceGroups {
             return sound >= 32
         }
         guard voiced else { return nil }
+        let elapsed = end-lastEnd
+        let recent = window.window(at:end,duration:5.0)
+        let mask = activity.analyze(recent)
+        let slot = mask.flatMap { $0.dominant(ending:$0.samples) }
+        let priorSlot = mask.flatMap { m in
+            range.start.seconds < lastEnd && elapsed>=0 && elapsed<=3.0 ? m.dominant(ending:m.samples-Int(elapsed*16000)) : nil
+        }
+        let same = slot != nil && priorSlot == slot
+        let changed = slot != nil && priorSlot != nil && !same
+        // A final range is a new attribution decision. A local slot may
+        // have been reused for somebody else before this utterance began.
+        let floor = final ? max(0,recent.count/2-Int(min(5,range.duration.seconds)*16000)) : 0
+        let clean = slot.flatMap { mask?.isolated(recent,speaker:$0,fromSample:floor) }
+        let sample = clean ?? audio
+        if mask != nil && slot == nil && !final && face == nil {
+            return elapsed<=0.75 ? lastSpeaker : nil
+        }
         let vector:[Float]
         do {
-            guard let match = try features(audio) else { return nil }
+            guard let match = try features(sample) else { return nil }
             vector = match
         } catch {
             // Face-based captions must still work if the optional helper fails.
             stop()
             return nil
         }
-        let ranked = groups.indices.map { i -> (Int,Float) in
-            let score = zip(groups[i].center,vector).reduce(Float.zero) { $0 + $1.0 * $1.1 }
-            return (i,score)
-        }.sorted { $0.1 > $1.1 }
         let prior = lastSpeaker
-        let elapsed = end-lastEnd
         lastEnd = end
         lastFace = face
         lastSpeaker = nil
+        let reliable = clean != nil && sample.count>=32_000
+        // Local slots can confirm a change even when a short interjection
+        // is quieter than the previous speaker. Never persist the slot itself.
+        let ranked = groups.indices.map { i -> (Int,Float) in
+            let similarity = zip(groups[i].center,vector).reduce(Float.zero) { $0 + $1.0 * $1.1 }
+            let isLast = prior == i+1
+            let bias:Float = face != nil || !isLast ? 0 : (changed ? -0.38 : (same ? 0.20 : 0))
+            return (i,similarity+bias)
+        }.sorted { $0.1 > $1.1 }
         if let (best,score) = ranked.first {
             let sameFace = face != nil && groups[best].face == face
             let otherFace = face != nil && groups[best].face != nil && !sameFace
             let margin = score - (ranked.dropFirst().first?.1 ?? -1)
-            let threshold: Float = sameFace ? 0.37 : (otherFace ? 0.62 : 0.51)
-            if score >= threshold && (sameFace || margin >= 0.045) {
-                if score >= 0.58 && end-lastUpdate > 0.9 && duration >= 1.1 {
+            let threshold: Float = otherFace ? 0.62 : (sameFace ? 0.37 :
+                (mask == nil ? 0.51 : (reliable ? 0.42 : (final ? 0.40 : 0.31))))
+            if score >= threshold && (sameFace || margin>=0.035 || (same && prior==best+1)) {
+                if reliable && groups[best].provisional && same && prior == best+1 {
+                    groups[best].center=vector
+                    groups[best].provisional=false
+                    lastUpdate=end
+                } else if score >= 0.58 && end-lastUpdate > 0.9 &&
+                        (reliable || (mask == nil && duration >= 1.1)) {
                     let average = zip(groups[best].center,vector).map { 0.8*$0.0 + 0.2*$0.1 }
                     if let center = unit(average) { groups[best].center = center }
                     lastUpdate = end
@@ -178,12 +212,15 @@ actor VoiceGroups {
                 lastSpeaker = best+1
                 return lastSpeaker
             }
-            if !otherFace, score >= 0.37, prior == best+1, elapsed <= 0.55 { lastSpeaker = prior; return prior }
-            // Avoid inventing a new speaker for every ambiguous short turn.
-            if score > (otherFace ? 0.56 : 0.46) || (sameFace && score > 0.23) { return nil }
+            if !otherFace, prior != nil, elapsed<=0.65, face == nil, same {
+                lastSpeaker = prior
+                return prior
+            }
+            if score > threshold-0.04 || (sameFace && score > 0.23) { return nil }
+            if mask != nil && clean == nil && face == nil { return nil }
         }
         guard duration >= (final ? 0.85 : 1.0), groups.count < 32 else { return nil }
-        groups.append(Group(center:vector,face:face))
+        groups.append(Group(center:vector,face:face,provisional: !reliable))
         lastSpeaker = groups.count
         lastUpdate = end
         return lastSpeaker
@@ -727,7 +764,15 @@ struct LanguageRouter {
         let japanese = batch.last(where: { $0.language == "ja" })
         let sample = String((japanese?.text ?? "").suffix(12))
         let japaneseLetters = sample.unicodeScalars.filter { (0x3040...0x30ff).contains($0.value) || (0x4e00...0x9fff).contains($0.value) }.count
-        let guessed = japaneseLetters >= 2 ? "ja" : (sample.isEmpty ? selected ?? "en" : "en")
+        // A brief katakana rendering of English can arrive first. It must
+        // not lock out the English final if the language model abstains.
+        let english = batch.last(where: { $0.language == "en" })
+        let provisionalJapanese = !lastFinal && selected == "ja" &&
+            english?.range.start.seconds == lastStart
+        let clearEnglish = provisionalJapanese && english?.final == true &&
+            (english?.text.split(whereSeparator:{ !$0.isLetter }).count ?? 0) >= 4 &&
+            lastText.unicodeScalars.contains { (65...90).contains($0.value) || (97...122).contains($0.value) }
+        let guessed = japaneseLetters >= 2 ? "ja" : (sample.isEmpty && !clearEnglish ? selected ?? "en" : "en")
         // Whisper can mistake a trailing English syllable for Japanese.
         // Require a Japanese token before moving the caption to that lane.
         let language = (hint == "ja" && japaneseLetters == 0) ? (selected ?? guessed) : (hint ?? guessed)
@@ -739,7 +784,8 @@ struct LanguageRouter {
             let sameRange = !switching && sameStart
             // Both recognizers can report the same open interval in different
             // batches. A language correction must keep that interval's start.
-            let correcting = switching && sameStart && !lastFinal && hint == language
+            let correcting = switching && sameStart && !lastFinal &&
+                (hint == language || (hint == nil && value.final && language == guessed))
             if selected == nil && hint == "ja" && japanese == nil && !value.final { continue }
             // Speech can move the end back more than 450 ms when it splits a
             // partial into two sentences. Keep the first sentence's final,

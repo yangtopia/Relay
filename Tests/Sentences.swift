@@ -34,6 +34,18 @@ import Translation
         precondition(router.route([jpStart],hint:"ja").map(\.text) == [jpStart.text])
         precondition(router.route([jpEnd],hint:"ja").map(\.text) == [jpEnd.text])
         precondition(router.route([jpEnd],hint:"ja").isEmpty)
+        // Same start and end, no Whisper hint, and a mixed-script guess.
+        // Test both coalesced finals and each possible delivery order.
+        let english = heard("What time does our meeting start tomorrow?",2.74,final:true)
+        let phonetic = heard("Wat time Dos Ileting stor tomorrow",2.74,"ja",final:true)
+        for batches in [[[english,phonetic]],[[phonetic],[english]],[[english],[phonetic]]] {
+            router = LanguageRouter()
+            let wrong = heard("Watタイム",2.74,"ja")
+            precondition(router.route([heard(english.text,2.74),wrong],hint:nil).first?.language=="ja")
+            let result = batches.flatMap { router.route($0,hint:nil) }
+            precondition(result.map(\.text)==[english.text])
+            precondition(router.route([english],hint:nil).isEmpty)
+        }
         print("PASS: shortened final and complete opening after automatic language switch")
         let cases = [
             ("en","Let's meet at three.","Let's meet at three."),

@@ -25,6 +25,9 @@ if [[ -f model.tbz ]] && echo "$previous_sha  model.tbz" | shasum -a 256 -c -s; 
 fi
 download model.tbz tts-models/kokoro-multi-lang-v1_0.tar.bz2 "$model_sha" model
 download whisper.tbz asr-models/sherpa-onnx-whisper-tiny.tar.bz2 c46116994e539aa165266d96b325252728429c12535eb9d8b6a2b10f129e66b1 whisper
+download segmentation.tbz speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2 24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488 segmentation
+echo "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079  segmentation/model.onnx" | shasum -a 256 -c -
+echo "14d7016ad68e7394d6e6b78d96cc2ae431c905287b89674cfdf021e79e62b8ba  segmentation/LICENSE" | shasum -a 256 -c -
 speaker=3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
 if [[ ! -f "$speaker" ]]; then
     curl -fLSs --retry 3 "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/$speaker" -o "$speaker.partial"

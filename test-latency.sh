@@ -9,5 +9,5 @@ if [[ " $* " == *" --twice "* ]]; then
 else
     ffmpeg -loglevel error -i build/speed.aiff -af 'apad=pad_dur=7' -ar 16000 -ac 1 -y build/speed.wav
 fi
-swiftc -swift-version 5 -target arm64-apple-macos26.0 Sources/{Audio,Microphone,Listening,Separation,Speaker,CaptionLayout,Subtitle,Kokoro}.swift Tests/GateCheck.swift Tests/Latency.swift -o build/Latency
+swiftc -swift-version 5 -target arm64-apple-macos26.0 Sources/{Activity,Audio,Microphone,Listening,Separation,Speaker,CaptionLayout,Subtitle,Kokoro}.swift Tests/GateCheck.swift Tests/Latency.swift -o build/Latency
 NSUnbufferedIO=YES build/Latency "$@"

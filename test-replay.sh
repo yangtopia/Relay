@@ -17,5 +17,5 @@ say -v Yuna -o build/brief-okay.aiff '어.'
 say -v Samantha -o build/brief-en.aiff 'Yes.'
 say -v Samantha -o build/brief-no.aiff 'No.'
 ffmpeg -loglevel error -y -i build/brief-ja.aiff -i build/brief-agree.aiff -i build/brief-okay.aiff -i build/repeat3.aiff -i build/brief-en.aiff -i build/brief-no.aiff -filter_complex '[0:a]volume=0.25,adelay=500,apad=pad_dur=1[a];[1:a]volume=0.25,apad=pad_dur=1[b];[2:a]volume=0.25,apad=pad_dur=1[c];[3:a]volume=0.25,apad=pad_dur=1[d];[4:a]volume=0.25,apad=pad_dur=1[e];[5:a]volume=0.25,apad=pad_dur=1.5[f];[a][b][c][d][e][f]concat=n=6:v=0:a=1' -ar 16000 -ac 1 build/check-brief.wav
-swiftc -swift-version 5 -target arm64-apple-macos26.0 Sources/{Audio,Microphone,Listening,Separation,Speaker,CaptionLayout,Subtitle,Kokoro}.swift Tests/GateCheck.swift Tests/Replay.swift -o build/Replay
+swiftc -swift-version 5 -target arm64-apple-macos26.0 Sources/{Activity,Audio,Microphone,Listening,Separation,Speaker,CaptionLayout,Subtitle,Kokoro}.swift Tests/GateCheck.swift Tests/Replay.swift -o build/Replay
 NSUnbufferedIO=YES build/Replay

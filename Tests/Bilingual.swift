@@ -29,6 +29,7 @@ import Translation
             var outputs: [String] = []
             var turns: [String] = []
             var languages: [String] = []
+            var labels:[Int] = []
             let enSession = TranslationSession(installedSource:.init(identifier:"en"),target:.init(identifier:"ko"))
             let jaSession = TranslationSession(installedSource:.init(identifier:"ja"),target:.init(identifier:"ko"))
             for try await batch in batches.stream.stream {
@@ -43,6 +44,7 @@ import Translation
                     }
                     turns[turns.count-1] += item.text.lowercased() + " "
                     let speaker = await voices.identify(window:window,range:item.range,final:item.final,face:nil)
+                    if let speaker, labels.last != speaker { labels.append(speaker) }
                     let source = !sentenceFirst && item.language == "ja" ? tail.crop(item.text).text : item.text
                     if sentenceFirst { precondition(item.final) }
                     let output = try await (item.language == "ja" ? jaSession : enSession).translate(source)
@@ -56,6 +58,8 @@ import Translation
             if sentenceFirst {
                 // Checking the combined transcript missed losses when the
                 // same English sample occurred on both sides of Japanese.
+                print("Speaker order",labels)
+                precondition(labels == [1,2,1])
                 precondition(turns.count == 3)
                 for index in [0,2] {
                     let words = turns[index]
